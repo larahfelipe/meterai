@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/larahfelipe/meterai/internal/credential"
 	"github.com/larahfelipe/meterai/internal/quota"
 )
 
@@ -15,7 +14,7 @@ func TestLiveEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("live endpoint")
 	}
-	cache := credential.NewCache("", credential.DefaultSkewMargin)
+	cache := NewCredentialCache("")
 	p := New(cache, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -1,8 +1,9 @@
 # meterAI
 
-A Windows notification-area monitor for AI subscription usage quotas.
+A Windows notification-area and macOS menu bar monitor for AI subscription usage
+quotas.
 
-It sits in the tray and shows how much of each allowance has been consumed, how
+It sits in the tray or the menu bar and shows how much of each allowance has been consumed, how
 long until each window resets, and warns as a limit approaches — reading the
 credentials each vendor's official CLI already wrote, so there is nothing to log into.
 
@@ -29,13 +30,13 @@ credentials each vendor's official CLI already wrote, so there is nothing to log
   being confirmed.
 - **No login.** It reads the token each vendor's official CLI stored and never
   modifies it.
-- **Finds the credential itself**, whether the CLI was installed on native
-  Windows or inside a WSL2 distribution.
+- **Finds the credential itself**: under your home folder, or on Windows inside a
+  WSL2 distribution too.
 - **Settings in the menu** — the usage-alert thresholds, the polling cadence and
   the interface language (`en-US`, `pt-BR`), applied without a restart.
-- **Small footprint by design**: one process created, one network destination
-  per configured provider, two files written, no registry key, no startup
-  entry, no elevation.
+- **Small footprint by design**: at most one process created, one network
+  destination per configured provider, nothing written outside its own config
+  folder, no registry key, no startup entry, no elevation.
 
 ## How it works
 
@@ -57,13 +58,13 @@ valid.
 
 ## Requirements
 
-- Windows 10 or later, to run.
-- At least one authenticated official CLI — `claude` and/or `codex`, on native
-  Windows or inside WSL2.
-- Go 1.25 or later, to build.
+- Windows 10 or later, or macOS 12 or later, to run.
+- At least one authenticated official CLI: `claude` and/or `codex` on Windows,
+  native or inside WSL2; `codex` on macOS (see [Limitations](#limitations)).
+- Go 1.25 or later, to build. On macOS, also the Xcode Command Line Tools
+  (`xcode-select --install`), since the menu bar code is compiled with cgo.
 
-The binary depends on `fyne.io/systray` and `golang.org/x/sys`. Neither needs
-CGO.
+The only dependency is `golang.org/x/sys`. The Windows build needs no CGO.
 
 ## Install
 
@@ -94,13 +95,31 @@ reproducible: the same commit and toolchain produce a byte-identical executable,
 so a published hash means something. CI compiles each commit on two independent
 runners and refuses to publish if the two results differ.
 
+### macOS
+
+There is no published macOS binary; build it on the Mac that runs it:
+
+```sh
+go build -trimpath -ldflags="-s -w" -o dist/meterAI ./cmd/meterai
+```
+
+The menu bar code goes through cgo, so this build cannot be cross-compiled.
+Built without cgo (`CGO_ENABLED=0`, or from another OS), the binary still runs
+but headless, printing each update to the terminal. A binary you build yourself
+is not quarantined, so Gatekeeper does not block it.
+
 ## Usage
 
-Run `meterAI.exe`. The icon appears in the notification area.
+Run `meterAI.exe`. The icon appears in the notification area. On macOS, run
+`dist/meterAI` (for example `nohup dist/meterAI >/dev/null 2>&1 &`, so it
+outlives the terminal): the same gauge appears in the menu bar, with no Dock
+icon, and clicking it opens the same menu.
 
-- **Hover** for each quota window and its percentage. The tooltip is capped at 63
-  characters by the shell, so it carries the figures and drops the countdowns.
-- **Click** for the menu above. It reads top to bottom as what is being
+- **Hover** for each quota window and its percentage. The tooltip is capped at 127
+  characters by the Windows shell, so it carries the figures and drops the
+  countdowns.
+- **Click** with either button, or on Windows select the icon from the keyboard
+  (`Win+B`, then `Enter`), for the menu above. It reads top to bottom as what is being
   monitored, how fresh it is, and where to go next:
   - the app and its release, then the provider being monitored, what its CLI is
     configured to use, and one row per quota window;
@@ -123,9 +142,10 @@ Run `meterAI.exe`. The icon appears in the notification area.
   written to the config file before it is applied, so the menu never shows a
   setting that is not on disk.
 
-Only one instance runs per Windows logon session, enforced by a named kernel
-mutex; a second copy exits quietly with code `3`. Two users on the same machine
-each get their own instance.
+Only one instance runs per user session, enforced on Windows by a named kernel
+mutex and on macOS by a lock on `meterAI.lock` in the config folder; a second
+copy exits quietly with code `3`. Two users on the same machine each get their
+own instance.
 
 ### Starting with Windows
 
@@ -136,8 +156,9 @@ undoes it, with nothing left behind.
 
 ## Configuration
 
-`%APPDATA%\meterAI\config.json`, created on first run with owner-only
-permissions and replaced atomically on every write:
+`%APPDATA%\meterAI\config.json` on Windows and
+`~/Library/Application Support/meterAI/config.json` on macOS, created on first
+run with owner-only permissions and replaced atomically on every write:
 
 ```json
 {
@@ -204,18 +225,18 @@ keep working.
 
 The whole footprint, and it is a ceiling rather than a default:
 
-- **One process created**: `wsl.exe -l -q`, to list WSL distributions — started
-  by its absolute path under `System32`, never through `PATH`, with a fixed
-  argument list. Nothing is ever executed inside a distribution; its home
+- **At most one process created**: on Windows, `wsl.exe -l -q`, to list WSL
+  distributions — started by its absolute path under `System32`, never through
+  `PATH`, with a fixed argument list. On macOS, none. Nothing is ever executed inside a distribution; its home
   directories are read over `\\wsl.localhost`.
 - **One network destination per configured provider**: each one that vendor's
   own API.
-- **Two files written**: `%APPDATA%\meterAI\config.json`, and the tray icon that
-  systray hands to Windows as a path in `%TEMP%` (a 4 KiB ICO named after its own
-  content hash, at most 97 of them).
-- **Nothing else**: no registry key, no startup entry, no service, no scheduled
-  task, no dynamic code loading, and no elevation — it carries no manifest
-  requesting one, so Windows runs it as invoker by default.
+- **Files written, all in the config folder**: `config.json`, and on macOS also
+  `meterAI.lock`, an empty file whose lock keeps a second instance out. The
+  icon is drawn in memory and handed to the system, never written as a file.
+- **Nothing else**: no registry key, no startup or login item, no service, no
+  scheduled task or launch agent, no dynamic code loading, and no elevation — it
+  carries no manifest requesting one, so Windows runs it as invoker by default.
 
 The only secret handled is each provider's OAuth access token, and the
 protections are structural: it is redacted by its own type in every rendered
@@ -231,21 +252,23 @@ caption.
 ```sh
 go test -short -race ./...     # offline, deterministic — the default loop
 go test -race ./...            # also hits each vendor's live endpoint the host has credentials for
-go vet ./... && GOOS=windows go vet ./...
+go vet ./... && GOOS=windows go vet ./... && GOOS=darwin go vet ./...
 gofmt -l .
 go run ./cmd/meterai           # headless: prints each poll to stderr
 ```
 
-On non-Windows hosts the same `main` compiles and runs headless, printing each
-update to stderr, so the whole pipeline — credential discovery, polling, backoff,
+On Linux, and on macOS without cgo, the same `main` compiles and runs headless,
+printing each update to stderr, so the whole pipeline — credential discovery, polling, backoff,
 formatting — can be exercised where the credentials actually live. Because the
 Windows-only files are excluded from a local build, `GOOS=windows go vet ./...`
-is part of the loop rather than an afterthought.
+is part of the loop rather than an afterthought. The macOS menu bar files
+compile only on a Mac.
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs that same loop on
 every push and pull request against `master`, and adds the two checks a local
-run does not: a Windows runner executing the Windows-tagged tests, and
-`govulncheck` over both targets. It cross-compiles the binary alongside them and
+run does not: a Windows runner executing the Windows-tagged tests, a macOS
+runner compiling and testing the menu bar code, and `govulncheck` over every
+target. It cross-compiles the binary alongside them and
 attaches it to the run, so a pull request that fails a check still leaves
 something to inspect; only once everything passes does it — on `master` alone —
 replace the `edge` release with that same artifact.
@@ -264,13 +287,13 @@ internal/poll/          scheduling, backoff and published state
 internal/identity/      account and configured model, read from the CLI's own documents
 internal/config/        user settings
 internal/i18n/          every user-visible string, one catalogue per language
-internal/tray/          presentation (pure) plus the Windows menu (platform glue)
-internal/trayicon/      ICO rendering for the notification area
+internal/tray/          presentation (pure) plus the Windows and macOS menus (platform glue)
+internal/trayicon/      icon rendering for the notification area
 internal/buildinfo/     product name and version, shared by the binary and its outbound traffic
 ```
 
-Platform-specific code is isolated behind build tags in `_windows.go` and
-`_other.go`/`_unix.go` files; everything that produces visible text or pixels is
+Platform-specific code is isolated behind build tags in `_windows.go`,
+`_darwin.go`/`_darwin.m` and `_other.go`/`_unix.go` files; everything that produces visible text or pixels is
 pure and lives in untagged files, testable on any host.
 
 ## Adding a provider
@@ -293,6 +316,11 @@ and the message shown, and treating every remote field as optional.
   or disappear without notice. The app treats that as an expected condition and
   degrades with an explanation, but no interface that is not a contract can be
   guaranteed.
+- **No Claude on macOS.** Claude Code keeps its token in the macOS Keychain, and
+  this app does not read the Keychain, so on macOS only Codex is monitored.
+  Codex is read from `~/.codex/auth.json`; if Codex is set to keep its
+  credentials in the Keychain instead (`cli_auth_credentials_store`), the
+  provider reports that it found none.
 - **Icon precision.** The gauge is 24 pixel rows tall, roughly four percentage
   points each; exact figures are in the menu and the tooltip.
 - **Dependence on each vendor's official CLI.** Without a prior login, and

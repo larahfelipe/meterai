@@ -1,9 +1,10 @@
 # meterAI — engineering guide
 
-Windows notification-area monitor for AI subscription usage quotas. Go 1.25 (go.mod names the exact
-patch; the vulnerability gate in CI forces it forward whenever the standard library it shipped with
-gets a disclosed CVE), module `github.com/larahfelipe/meterai`. One binary, no CGO. Ships for
-Windows; developed, tested and cross-compiled on Linux/WSL.
+Windows notification-area and macOS menu bar monitor for AI subscription usage quotas. Go 1.25
+(go.mod names the exact patch; the vulnerability gate in CI forces it forward whenever the standard
+library it shipped with gets a disclosed CVE), module `github.com/larahfelipe/meterai`. One binary.
+The Windows release has no CGO and is cross-compiled on Linux/WSL; the macOS menu bar glue is cgo and
+is built on a Mac. Developed and tested on Linux/WSL.
 
 This file is the contract for changing the code: architecture, invariants, conventions and the bar a
 change has to clear. [README.md](README.md) is the user-facing document — what the app does, how to
@@ -19,12 +20,17 @@ go test -short -race ./...     # offline, deterministic — the default loop
 go test -race ./...            # also hits each vendor's live endpoint the host has credentials for
 go vet ./...
 GOOS=windows go vet ./...      # REQUIRED before calling any change done
+GOOS=darwin go vet ./...       # the macOS build without cgo; the menu bar glue needs a Mac
 gofmt -l .                     # must print nothing
 
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
   go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/meterAI.exe ./cmd/meterai
 
+# on a Mac only: cgo compiles tray_darwin.m against AppKit
+go build -trimpath -ldflags="-s -w" -o dist/meterAI ./cmd/meterai
+
 go run ./cmd/meterai           # headless: prints each poll to stderr (tray_other.go)
+go generate ./internal/tray    # after changing a //sys line in syscall_windows.go
 
 # the Windows build's own tests, executed here through WSL binfmt
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o /tmp/cred.exe ./internal/credential && /tmp/cred.exe
@@ -33,12 +39,19 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o /tmp/cred.exe ./internal/c
 **A clean local run does not prove the shipping build compiles.** `singleton_windows.go`,
 `locate_windows.go` and `tray_windows.go` are excluded from every Linux build, vet and test, so
 `GOOS=windows go vet ./...` is not optional. WSL binfmt executes `GOOS=windows go test -c` binaries
-here, which is how `locate_windows_test.go` — the only Windows-tagged test in the project — runs.
-`singleton_windows.go` and `tray_windows.go` have no tests at all; that is the largest known hole in
-the suite, and anything moved out of them into pure code closes part of it.
+here, which is how `locate_windows_test.go` and `tray_windows_test.go` run. `singleton_windows.go`
+has no tests at all, and `tray_windows_test.go` covers the struct layouts and the native menu build
+but not the message loop; that is the largest known hole in the suite, and anything moved out of
+them into pure code closes part of it. `zsyscall_windows.go` is generated; never edit it by hand.
 
-`CGO_ENABLED=0` is a requirement, not a convenience: it is what allows cross-compilation with no C
-toolchain. Never add a dependency that needs CGO.
+`tray_darwin.go` and `tray_darwin.m` (`darwin && cgo`) compile on no host but a Mac: no local
+command here proves them, and the `validate-macos` CI job is the only check they get. The Go side can
+still be type-checked on Linux by building `./internal/tray` with `-overlay`, swapping the Objective-C
+for C stubs of `tray_darwin.h`. Without cgo, darwin builds the headless `tray_other.go` instead.
+
+`CGO_ENABLED=0` is a requirement for every target but the macOS menu bar, not a convenience: it is
+what allows cross-compilation with no C toolchain. That one exception links only the system's own
+AppKit. Never add a dependency that needs CGO.
 
 ### 1.1 What CI runs, and what it cannot
 
@@ -46,11 +59,13 @@ toolchain. Never add a dependency that needs CGO.
 holds no build knowledge of its own: the compile step is the release command above, character for
 character, and changing one without the other is the drift the duplication exists to make visible.
 
-It differs from the local loop in four ways, each deliberate:
+It differs from the local loop in five ways, each deliberate:
 
 - A `windows-2022` job runs `go test -short ./...` natively, which is the only way the
   Windows-tagged tests run without WSL binfmt. It omits `-race`, since that would pull a C toolchain
   onto the runner to re-check code the Linux job already raced.
+- A `macos-15` job vets, races, links and scans the build with cgo on, which is the only place the
+  menu bar glue compiles at all. Its binary is not published: there is no macOS release artifact.
 - The binary is compiled twice and the two results compared, because README promises a byte-identical
   executable per commit and a promise nothing checks is a wish. The second build is a separate job on
   a fresh runner with the build cache disabled: on one machine, back to back, `-trimpath` has already
@@ -58,8 +73,9 @@ It differs from the local loop in four ways, each deliberate:
   meaningful either way — a silently downloaded compiler is a different binary. Both jobs run the
   release command character for character, `-o` included, so what they compare is a digest rather
   than two files with different names.
-- `govulncheck` runs against the host target and against `GOOS=windows`, for the same reason `go vet`
-  runs twice: the `_windows.go` files are invisible to a host-target analysis. It is pinned to a
+- `govulncheck` runs against the host target, against `GOOS=windows` and on the macOS runner, for
+  the same reason `go vet` runs per target: the `_windows.go` and `_darwin` files are invisible to a
+  host-target analysis. It is pinned to a
   version, never `@latest`, so the gate cannot change meaning between two runs of one commit.
 - The live tests never run: `-short` everywhere, because CI holds no vendor credential and never will.
 
@@ -131,26 +147,30 @@ pieces connect; nothing below it learns a file path, a vendor or a platform it d
 | `internal/identity` | the two CLI-owned documents (account, preferences) | vendors, the UI |
 | `internal/config` | the settings document and its validation | the UI, providers |
 | `internal/i18n` | every user-visible string, one catalogue per language | providers (it keys on `MeterID`) |
-| `internal/tray` | presentation and the Windows menu | how any value was obtained |
-| `internal/trayicon` | the ICO the notification area draws | any project package other than `internal/quota` |
+| `internal/tray` | presentation and the Windows and macOS menus | how any value was obtained |
+| `internal/trayicon` | the icon resource the notification area draws | any project package other than `internal/quota` |
 
 Vendor-specific knowledge stops inside `internal/provider/<vendor>/`. Never name that directory
 `vendor`: Go silently drops such a directory from build, vet and tests with no warning.
 
 ### 2.3 Pure code and platform glue
 
-`internal/tray/format.go`, `internal/tray/bar.go`, `internal/tray/settings.go` and
-`internal/trayicon` are pure and fully tested on any host. `_windows.go` and `_other.go`/`_unix.go`
-files are glue: they wire widgets and syscalls and are not testable here. Every decision that
-produces visible text or pixels belongs on the pure side.
+`internal/tray/format.go`, `bar.go`, `settings.go`, `menu.go`, `session.go` and `internal/trayicon`
+are pure and fully tested on any host. `_windows.go`, `_darwin.go`/`.m` and `_other.go`/`_unix.go`
+files are glue: they
+draw what the pure side laid out, hand back the action chosen, and are not testable here. Every
+decision that produces visible text or pixels, and every decision about what a click does, belongs
+on the pure side.
 
 ### 2.4 Outside the graph
 
 `internal/buildinfo` is a leaf holding the product name and version, so the outbound User-Agent and
-the tray's accessible name cannot claim two different things. The binary carries no Windows version
+the menu's heading cannot claim two different things. The binary carries no Windows version
 resource and no embedded manifest: Task Manager and the property sheet show it by file name alone,
 and it runs as invoker because that is the platform default for an unmanifested executable, not
-because anything declares it.
+because anything declares it. Per-monitor DPI awareness is set at run time
+(`SetProcessDpiAwarenessContext`) for the same reason; before Windows 10 1703 the call does not
+exist and the process stays DPI-unaware.
 
 ---
 
@@ -161,16 +181,19 @@ because anything declares it.
 This app handles someone's credentials, so what it touches has to stay small enough to state in one
 paragraph. README states this to users; widening any item makes that section wrong.
 
-- `wsl.exe -l -q`, with a fixed argument list and resolved to its absolute path under the system
-  directory (`windows.GetSystemDirectory`) rather than through `PATH`, is **the only process it may
-  ever create**. Nothing is executed inside a distribution; home directories are listed over UNC.
+- `wsl.exe -l -q` on Windows, with a fixed argument list and resolved to its absolute path under the
+  system directory (`windows.GetSystemDirectory`) rather than through `PATH`, is **the only process
+  it may ever create**; on macOS it creates none. Nothing is executed inside a distribution; home directories are listed over UNC.
 - Any name enumerated from another operating system passes `isPlainName` before it becomes part of a
   path, so a distribution or directory named `..\..\something` cannot reach outside the tree.
 - One network destination per configured provider, and each is that vendor's own API.
-- Two files written: the config document, and the icon files systray puts in `%TEMP%`. No registry
-  write, no startup entry, no service, no scheduled task, no shortcut.
+- Files written: the config document, and off Windows the empty `meterAI.lock` beside it, which
+  `singleton` flocks (not in `$TMPDIR`: macOS purges files there left unopened for three days). The
+  icon reaches the system in memory. No registry write, no startup or login item, no service, no
+  scheduled task or launch agent, no shortcut.
 - No dynamic code loading of its own, and no elevation: it carries no manifest requesting one, so
-  Windows runs it as invoker by default (§2.4).
+  Windows runs it as invoker by default (§2.4). Every Win32 procedure is resolved from the system
+  directory (`windows.NewLazySystemDLL`), never through the DLL search path.
 
 ### 3.2 Never write to the credential file
 
@@ -228,10 +251,11 @@ entire config rather than the changed field, then persists it through `Wiring.Sa
 tray never learns the config path. Only after the write succeeds does the change reach the poller
 and the presenter, so the menu can never show a state that is not on disk. A new cadence governs the
 delay computed after the next poll; a timer already waiting is never cut short. A new threshold, by
-contrast, reclassifies the reading already on screen: `apply` re-renders from the same snapshot.
+contrast, reclassifies the reading already on screen: the icon is redrawn from the same state as
+soon as the change is saved.
 
-Adding a setting is adding a `With*`, a row, and its widgets to `newMenuView`, `retitle` and
-`syncSettingChecks`. Nothing else in the tray learns about it.
+Adding a setting is adding a `With*`, an action kind `session.perform` dispatches to it, and its row
+and choices in `settingsMenu`. Nothing else in the tray learns about it.
 
 ### 3.6 Persisted keys versus display text
 
@@ -245,19 +269,18 @@ vendor knowledge and is identical in every language.
 
 ### 3.7 Meter order is load-bearing
 
-It sets menu row order and decides which meters survive the tooltip budget (§3.13) and the fixed
-`maxMeterRows = 6` menu slots. Never sort it, never build it by iterating a map. It also decides
+It sets menu row order and decides which meters survive the tooltip budget (§3.13) and the
+`maxMeterRows = 6` bound on menu rows. Never sort it, never build it by iterating a map. It also decides
 which row states a shared reset countdown: `Presenter.MeterRows` suppresses one that repeats the row
 immediately above, so reordering moves the countdown to a different row.
 
-### 3.8 The menu is allocated once, in four groups
+### 3.8 The menu is rebuilt on every open, in four groups
 
-systray can add an item but never remove one, so every widget — the heading, the provider and
-preferences rows, the meter rows, the provider list and its per-provider account rows, the settings
-items — is created in `onReady` and afterwards only shown or hidden. A row with nothing to say is
-hidden, never left blank, and a submenu with no visible rows hides its parent too.
+`buildMenu` lays the whole menu out from current state each time it opens, as a `menuItem` tree the
+platform glue only draws. A row with nothing to say is absent, never blank, and `joinGroups` puts a
+separator only between two non-empty groups, so none opens or closes a menu or bounds nothing.
 
-Four separators split the first level into what the app is, what it is currently reading, how fresh
+Separators split the first level into what the app is, what it is currently reading, how fresh
 that reading is, and where to go next:
 
 ```
@@ -279,35 +302,26 @@ Quit
 Every row of the second group starts at the same margin — nothing is indented under the provider,
 because stepping one row in and back out breaks the column of names the group is read down.
 
-**A separator cannot be hidden at all**, and that constraint decides two things. `HeaderRow` names
-the app rather than the provider, so it is never empty and the first group can never open with a
-divider above nothing. And **only one provider can hold the first level**: stacking a second
-provider's block there would need a separator between the two, which a provider with nothing to
-report could not hide. `Subscriptions.Active` is that position — the first configured provider —
-and every other provider is reached through the list, which grows without the first level changing
-shape.
+`HeaderRow` names the app rather than the provider, so the first group is never empty. **Only one
+provider holds the first level**: `Subscriptions.Active` is that position — the first configured
+provider — so it never moves between two openings and the first level stays one provider tall
+however many are configured. Every other provider is reached through the list.
 
 A provider is named twice and qualified once: `ProviderListRow` puts the vendor alone in the list, so
 the list reads as a column of names, and `ProviderRow` heads that provider's own submenu with the
 vendor *and* what it sells. Stating the plan on both the row that opens a submenu and the row behind
 it is the same fact twice, one click apart.
 
-`maxAccountRows = 3` is the ceiling `AccountRows` can produce, one per field of `identity.Account`,
-and a test holds it there because the platform layer cannot allocate a fourth.
+With no provider wired, the reading group and the Providers entry are simply absent; the menu still
+opens on the app, the status line, Settings and Quit.
 
-The group under the first separator assumes `Wiring.Providers` is non-empty and that every provider
-answers `Vendor()` with something — both hold by construction, and the cost of neither holding is two
-adjacent separators, not a crash.
-
-**Windows popup menus have no per-item tooltip.** systray's Windows backend drops the argument and
-hover help would have to be owner-drawn, so a row that cannot say what it means in its own caption
+**Windows popup menus have no per-item tooltip.** Hover help would have to be owner-drawn, so a row that cannot say what it means in its own caption
 cannot say it at all. The tooltip catalogue keys do not exist for that reason.
 
 **Every provider's own entry carries its own copy of the operational rows, not only the active
-provider's.** `providerEntry` allocates a `context`, a `prefs` row, `maxMeterRows` meter rows and a
-`status` row — the same four `ProviderRow`/`PreferencesRow`/`MeterRows`/`StatusText` produce for the
-active provider at the first level — ahead of its `accountRows`, and `applyProviders` fills all of
-them from that provider's own `Subscription`. This is what keeps a provider that never holds the
+provider's.** `providerList` gives each provider the rows `ProviderRow`/`PreferencesRow`/`MeterRows`/
+`StatusText` produce for the active provider at the first level, from that provider's own
+`Subscription`, followed by its `AccountRows`. This is what keeps a provider that never holds the
 first level (every provider past the first, permanently — `Subscriptions.Active` never changes which
 one that is) from being monitored with nothing to show for it: with two vendors configured, the
 second one's actual quota figures exist nowhere else in the menu. The duplication for the *first*
@@ -315,8 +329,8 @@ provider — its rows appear both at the first level and again behind its own li
 rather than special-cased away, because suppressing it would make one provider's submenu a different
 shape from every other's, and the list is read as a column of equivalent entries.
 
-`status` is not optional the way `prefs` and the meter rows are: `StatusText` never returns an empty
-string, so it is the one row every provider's submenu shows unconditionally, and it is what makes a
+The status row is not optional the way the preferences and meter rows are: `StatusText` never
+returns an empty string, so it is the one row every provider's submenu shows unconditionally, and it is what makes a
 provider whose poll is failing — a rejected credential, an unreachable endpoint, a document that no
 longer decodes — distinguishable from one that has simply never been asked. Without it, both look
 identical: a name with nothing under it. A provider that is not the active one has no other row that
@@ -328,27 +342,26 @@ entry for exactly that reason; the fields that identify an account are consulted
 by everyone watching a shared screen, so they alone stay behind the provider's entry and never reach
 the first level at all. A test asserts no account field reaches the first level.
 
-**A provider's submenu carries no separator**, and that is the same constraint one level down, not a
-different rule. A separator cannot be hidden, so it may never bound a group that can be empty — the
-reason only one provider holds the first level. Inside a provider's own submenu the rows guaranteed a
-caption are `context` and `status`: the preferences row is empty until that CLI's settings document is
-read, the meter rows until the first successful poll, and the account rows are empty *permanently*
-for a vendor whose CLI keeps no such document (`openai.NoIdentity`). A divider between the
-operational rows and the account rows therefore sits at the bottom of the OpenAI submenu with nothing
-under it, for the life of the process. The rows name themselves (`Account`, `E-mail`), which is what
-the grouping was buying; `TestAccountRowsAreEmptyWhenTheCLIKeepsNoAccountDocument` pins the fact the
-removal rests on, so a future change that makes the account group non-empty is what makes a separator
-there safe again.
+**A provider's submenu separates its account rows only when there are some.** The account group is
+empty until the first identity read, and *permanently* for a vendor whose CLI keeps no such document
+(`openai.NoIdentity`); `joinGroups` then drops the separator, so no submenu ends on a divider.
+`TestProviderSubmenuSeparatesOnlyAnAccountThatExists` asserts both cases.
 
 ### 3.9 Menu row grammar, and where external text stops being data
 
 Every row obeys one grammar: what it is on the left, what it currently reads on the right.
 `tray.MenuRowTitle` puts the right column after `\t`, which Windows menus draw flush right; spaces
-cannot align a column in a proportional font. systray sets items as `MFT_STRING` (no owner-draw),
-which is what makes the shell's own tab handling apply — and also what rules out per-item font
-weight, size, colour, icons and animation. A row with nothing to put on the right carries no tab,
+cannot align a column in a proportional font. Items are plain strings (no owner-draw), which is what
+makes the shell's own tab handling apply — and also what rules out per-item font weight, size,
+colour and animation. A readout is drawn disabled, so it is not mistaken for something to click, and
+a choice carries the radio mark of an exclusive set. A row with nothing to put on the right carries no tab,
 because an empty right column widens every other row. Because the gauge is a fixed width and the
 column is flush right, the figures beside it align with no padding.
+
+AppKit has no tab handling of its own, so `tray.MenuRowColumns` hands the macOS glue the same two
+columns separately, and `mtMenuAlignColumns` sets a right-aligned tab stop past the widest row of
+each menu. There a choice carries a checkmark, the platform's mark for the current item of a set.
+Both functions share `menuColumns`; only the Win32 caption doubles `&`.
 
 `MenuRowTitle` is also the last hop before the shell for text this app only reads — an account name,
 an organization, a vendor's own meter label. `&` is consumed as a mnemonic marker, a control
@@ -382,8 +395,8 @@ would otherwise invert. That is what keeps a rejection unreachable through the
 UI: a Windows popup menu has no per-item hover text (§3.8), so a greyed item
 cannot say why it is greyed, and an error line in place of a choice the menu
 itself offered is worse than moving a companion the user can see move. Both
-parent rows carry their value, and `syncSettingChecks` resyncs *both* lists after
-either change, because one of them moved without being clicked.
+parent rows carry their value, and both lists are ticked from the saved document,
+because one of them moved without being clicked.
 
 ### 3.11 Numbers
 
@@ -394,9 +407,12 @@ the same rule so the icon and the menu can never disagree.
 
 ### 3.12 Concurrency and time
 
-- **`tray.Run` must own the main goroutine** on Windows: systray locks the OS thread holding the
-  message loop. The poller runs in a goroutine, and `updates` is a capacity-1 *signal* rather than a
-  queue — the UI re-reads `Controller.State()`, so a coalesced signal cannot show stale data.
+- **`tray.Run` must own the main goroutine.** On Windows it locks its thread, which owns the window,
+  its message queue and every menu shown from it. AppKit accepts calls on the process's main thread
+  alone, so `tray_darwin.go` locks the main goroutine there in `init`, before `main` runs. Poll
+  signals and cancellation reach that thread only as posted messages (`PostMessage`, or a block on
+  the main dispatch queue). `updates` is a capacity-1 *signal* rather than a queue — the UI re-reads
+  `Controller.State()`, so a coalesced signal cannot show stale data.
 - **Nothing the UI calls may block on I/O it did not ask for.** `credential.Cache.Source()` is
   atomic precisely because discovery can hold the cache lock for as long as starting a stopped WSL
   distribution, and the tray reads it on every update. `identity.Cache` is the same shape for the
@@ -413,14 +429,15 @@ the same rule so the icon and the menu can never disagree.
   either — and explicit `now` parameters throughout `internal/tray`. Keep new code in this shape or
   its tests become clock-dependent.
 
-### 3.13 The tooltip has 63 characters, and no line may lose its figure
+### 3.13 The tooltip has 127 UTF-16 units, and no line may lose its figure
 
-`NOTIFYICONDATA.szTip` is declared as 128 WCHARs, but the shell only honours that for an icon that
-announced itself through `NIM_SETVERSION`. systray never issues it, so the shell reads the legacy
-64-WCHAR field: **63 characters plus the terminator**, and everything past that is discarded
-silently, mid-line. That is why `maxTooltipRunes = 63` and why the tooltip is a different
-composition from the menu rather than a copy of it — the reset countdowns and the gauges are dropped
-so that two windows and a status line fit.
+`NOTIFYICONDATAW.szTip` is 128 WCHARs, which the shell honours only for an icon that set
+`NOTIFYICON_VERSION_4` through `NIM_SETVERSION` — the glue does after every add, including after
+Explorer restarts. That leaves **127 UTF-16 code units plus the terminator**, and everything past
+them is discarded silently, mid-line. That is why `maxTooltipUnits = 127`, counted in UTF-16 units
+because a character outside the Basic Multilingual Plane costs two, and why the tooltip is a
+different composition from the menu rather than a copy of it: the reset countdowns and the gauges
+are dropped.
 
 `joinWithinBudget` includes a meter line whole or not at all. A meter line cut mid-way loses the
 figure at the end of it and reads exactly like a meter that reported none, which is the one
@@ -541,7 +558,7 @@ The contract:
   only. Match the existing density: no mechanical comments, no transitory notes, no commented-out
   code, and no reference to a document expected to disappear.
 - Named constants documented with the measurement or platform limit that justifies the value
-  (`maxTooltipRunes`, `borderWidth`, `maxCredentialBytes`). No bare literals.
+  (`maxTooltipUnits`, `borderWidth`, `maxCredentialBytes`). No bare literals.
 - Errors are typed where the caller must branch on them (`quota.FetchError`, `credential.Failure`)
   and wrapped with `%w` otherwise. No sentinel string matching, no swallowing, no log-and-continue.
 - Resources are released with `defer` at the point of acquisition. No leaked descriptors, goroutines

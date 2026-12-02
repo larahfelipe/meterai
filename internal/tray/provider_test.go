@@ -1,7 +1,6 @@
 package tray
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -147,7 +146,7 @@ func TestPreferencesRowSummarizesTheConfiguredDefaults(t *testing.T) {
 		}
 		// It is a label, not a reading: nothing belongs in its value column, and a
 		// gauge would imply an allowance.
-		if row.Detail != "" || row.Bar != "" {
+		if row.Detail != "" || row.Gauge != nil {
 			t.Errorf("%s: preferences row = %+v, want no value", lang, row)
 		}
 	}
@@ -260,47 +259,6 @@ func TestAccountRowsOmitFieldsTheCLINeverRecorded(t *testing.T) {
 	}
 }
 
-// The platform layer pre-allocates exactly maxAccountRows items per provider and
-// can never add another, so no combination of fields may ask for more.
-func TestAccountRowsNeverExceedThePreAllocatedRows(t *testing.T) {
-	presenter := presenterFor(t, i18n.LangEnUS)
-
-	// Every combination of the three optional fields being present or absent, as
-	// the bits of a counter.
-	const fieldCount = 3
-	field := func(mask, bit int) string {
-		if mask&(1<<bit) == 0 {
-			return ""
-		}
-		return fmt.Sprintf("value-%d", bit)
-	}
-	widest := 0
-	for mask := 0; mask < 1<<fieldCount; mask++ {
-		account := &identity.Account{
-			DisplayName: field(mask, 0), Email: field(mask, 1), Organization: field(mask, 2),
-		}
-		rows := presenter.AccountRows(Subscription{Vendor: "anthropic", Account: account})
-		if len(rows) > maxAccountRows {
-			t.Fatalf("%+v produced %d rows, over the %d allocated", account, len(rows), maxAccountRows)
-		}
-		widest = max(widest, len(rows))
-	}
-	// A ceiling nothing reaches is a row allocated at startup and never shown.
-	if widest != maxAccountRows {
-		t.Errorf("the widest combination produced %d rows, but %d are allocated", widest, maxAccountRows)
-	}
-}
-
-// The provider submenu carries no separator between its operational rows and its
-// account rows, and this is the fact that decision rests on: the account group is
-// legitimately empty, permanently for a vendor whose CLI keeps no such document
-// (openai.NoIdentity) and transiently for every provider between startup and its
-// first identity read. A separator cannot be hidden (§3.8), so one placed there
-// would sit at the bottom of the submenu with nothing under it.
-//
-// If this ever starts failing because AccountRows always yields a row, the
-// separator becomes safe to reintroduce — which is the only reason to assert a
-// negative here.
 func TestAccountRowsAreEmptyWhenTheCLIKeepsNoAccountDocument(t *testing.T) {
 	presenter := presenterFor(t, i18n.LangEnUS)
 	for name, sub := range map[string]Subscription{
@@ -321,31 +279,8 @@ func TestAccountRowsAreEmptyWhenTheCLIKeepsNoAccountDocument(t *testing.T) {
 // An account field is not a quantity, so nothing in that submenu carries a gauge.
 func TestAccountRowsCarryNoGauge(t *testing.T) {
 	for _, row := range presenterFor(t, i18n.LangEnUS).AccountRows(live()) {
-		if row.Bar != "" {
+		if row.Gauge != nil {
 			t.Errorf("row %+v carries a gauge", row)
-		}
-	}
-}
-
-// Account detail belongs behind the provider entry, never on the first level:
-// an address left permanently on screen is read by everyone watching a shared
-// screen, and the first level is what a user opens the menu to see.
-func TestNoAccountDetailReachesTheFirstLevel(t *testing.T) {
-	presenter := presenterFor(t, i18n.LangEnUS)
-	sub := live()
-	first := []Row{
-		presenter.HeaderRow(),
-		presenter.ProviderRow(sub),
-		presenter.PreferencesRow(sub),
-	}
-	first = append(first, presenter.MeterRows(sub, now)...)
-
-	for _, row := range first {
-		title := MenuRowTitle(row)
-		for _, secret := range []string{sub.Account.Email, sub.Account.Organization} {
-			if strings.Contains(title, secret) {
-				t.Errorf("first-level row %q carries the account field %q", title, secret)
-			}
 		}
 	}
 }

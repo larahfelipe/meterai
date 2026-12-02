@@ -9,10 +9,8 @@ import (
 	"path/filepath"
 )
 
-// This file exists so the package builds and its behaviour can be exercised on
-// the development host (Linux/WSL), where the credential file is reachable
-// directly. The shipping target is Windows; see locate_windows.go for the
-// candidate enumeration that actually matters there.
+// On macOS and on the Linux development host the credential file is reachable
+// directly under $HOME. locate_windows.go adds the WSL candidates.
 
 // Origin records how a candidate path was derived.
 type Origin uint8
@@ -33,8 +31,8 @@ type Candidate struct {
 }
 
 // isRemoteSource reports whether opening a path can cost more than an open.
-// Nothing on this platform is reached through another operating system: the
-// development host reads its own filesystem, and the price is always the same.
+// Nothing on this platform is reached through another operating system, so the
+// price is always the same.
 func isRemoteSource(string) bool { return false }
 
 // Candidates returns probe paths in decreasing order of confidence.

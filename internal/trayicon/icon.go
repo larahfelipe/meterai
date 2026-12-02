@@ -1,9 +1,8 @@
-// Package trayicon renders the Windows notification-area icon. Windows accepts
-// only the ICO container there, and the icon is redrawn on every state change,
-// so the encoder is written directly rather than pulling in an image codec.
+// Package trayicon renders the notification-area icon in memory, as an image or
+// as the resource CreateIconFromResourceEx takes; it never touches the disk.
 //
 // The design constraint that drives every choice here is that Windows displays
-// this at 16x16 device pixels at 100% DPI. Anything thinner than two pixels
+// this at 16x16 device pixels at 100% DPI, and macOS at 16x16 points. Anything thinner than two pixels
 // disappears, and glyphs are unreadable, so the meter is a solid bottom-up fill
 // with a high-contrast border: the exact figures live in the tooltip.
 package trayicon
@@ -44,7 +43,7 @@ var (
 	colorTransparent = color.NRGBA{}
 )
 
-// Render encodes a Windows ICO showing percent of an allowance consumed.
+// Render encodes an icon resource showing percent of an allowance consumed.
 // level selects the fill colour; stale overrides it with a neutral grey to
 // signal that the figure is no longer being confirmed. percent is clamped to
 // [0,100] for display: a vendor reporting overage still renders as full.
@@ -52,6 +51,11 @@ var (
 // The output is a pure function of its inputs, so identical state produces
 // byte-identical icons and the tray is only updated when something changed.
 func Render(percent float64, level quota.Severity, stale bool) []byte {
+	return encodeIconResource(Image(percent, level, stale))
+}
+
+// Image is the picture Render encodes, for a platform that takes another format.
+func Image(percent float64, level quota.Severity, stale bool) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, iconEdge, iconEdge))
 	draw.Draw(img, img.Bounds(), &image.Uniform{colorTransparent}, image.Point{}, draw.Src)
 
@@ -71,7 +75,7 @@ func Render(percent float64, level quota.Severity, stale bool) []byte {
 		fill := image.Rect(interior.Min.X, interior.Max.Y-filled, interior.Max.X, interior.Max.Y)
 		draw.Draw(img, fill, &image.Uniform{fillColor(level, stale)}, image.Point{}, draw.Src)
 	}
-	return encodeICO(img)
+	return img
 }
 
 // fillHeight converts a percentage into pixel rows. Any non-zero usage claims
@@ -104,12 +108,9 @@ func fillColor(level quota.Severity, stale bool) color.NRGBA {
 	}
 }
 
-// ICO container constants, per the Windows ICONDIR/ICONDIRENTRY/BITMAPINFOHEADER
-// layout. The image is stored as a bottom-up 32-bit BGRA DIB.
+// An icon resource is one ICO image without the directory: a BITMAPINFOHEADER,
+// a bottom-up 32-bit BGRA DIB, then the 1-bit AND mask.
 const (
-	icoTypeIcon          = 1
-	icoDirSize           = 6
-	icoDirEntrySize      = 16
 	bitmapInfoHeaderSize = 40
 	bitsPerPixel         = 32
 	bytesPerPixel        = bitsPerPixel / 8
@@ -120,12 +121,11 @@ const (
 	andMaskRowBytes = ((iconEdge + 31) / 32) * 4
 )
 
-func encodeICO(img *image.NRGBA) []byte {
+func encodeIconResource(img *image.NRGBA) []byte {
 	xorSize := iconEdge * iconEdge * bytesPerPixel
 	andSize := andMaskRowBytes * iconEdge
-	imageSize := bitmapInfoHeaderSize + xorSize + andSize
 
-	buf := bytes.NewBuffer(make([]byte, 0, icoDirSize+icoDirEntrySize+imageSize))
+	buf := bytes.NewBuffer(make([]byte, 0, bitmapInfoHeaderSize+xorSize+andSize))
 	write := func(values ...any) {
 		for _, v := range values {
 			// Errors from a bytes.Buffer are impossible: it grows or panics on
@@ -134,18 +134,13 @@ func encodeICO(img *image.NRGBA) []byte {
 		}
 	}
 
-	// ICONDIR
-	write(uint16(0), uint16(icoTypeIcon), uint16(1))
-	// ICONDIRENTRY
-	write(uint8(iconEdge), uint8(iconEdge), uint8(0), uint8(0),
-		uint16(1), uint16(bitsPerPixel),
-		uint32(imageSize), uint32(icoDirSize+icoDirEntrySize))
 	// BITMAPINFOHEADER: biHeight is doubled to cover the XOR and AND masks.
 	write(uint32(bitmapInfoHeaderSize), int32(iconEdge), int32(iconEdge*2),
 		uint16(1), uint16(bitsPerPixel), uint32(0), uint32(xorSize),
 		int32(0), int32(0), uint32(0), uint32(0))
 
-	// XOR mask: bottom-up rows of BGRA.
+	// XOR mask: bottom-up rows of BGRA, straight (not premultiplied) alpha, as
+	// icons store it.
 	for y := iconEdge - 1; y >= 0; y-- {
 		for x := 0; x < iconEdge; x++ {
 			c := img.NRGBAAt(x, y)

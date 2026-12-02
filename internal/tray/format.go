@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/larahfelipe/meterai/internal/buildinfo"
@@ -19,17 +20,13 @@ import (
 	"github.com/larahfelipe/meterai/internal/quota"
 )
 
-// maxTooltipRunes is what the shell actually reads out of NOTIFYICONDATA.szTip.
-// The field is declared as 128 WCHARs, but the shell only honours that for an
-// icon that has announced itself through NIM_SETVERSION; systray never issues
-// it, so the icon stays at the default version and the shell reads the legacy
-// 64-WCHAR field — 63 characters plus the terminator. Text past that is
-// discarded silently, mid-line, which is why the budget is enforced here.
-const maxTooltipRunes = 63
+// maxTooltipUnits is NOTIFYICONDATAW.szTip less its terminator, in UTF-16 code
+// units. The shell honours the full field only for an icon that set
+// NOTIFYICON_VERSION_4, and discards anything past it silently, mid-line.
+const maxTooltipUnits = 127
 
 // AppName is the product name, and the one user-visible string that resolves
-// outside i18n because it is identical in every language. Windows announces it
-// as the accessible name of the tray icon, and it heads the menu.
+// outside i18n because it is identical in every language. It heads the menu.
 const AppName = buildinfo.Name
 
 const (
@@ -194,12 +191,10 @@ type Subscriptions []Subscription
 // Active is the subscription the icon, the tooltip and the top of the menu
 // describe.
 //
-// It is the first configured provider rather than, say, the busiest one, for a
-// structural reason: stacking several providers' meters at the first level would
-// need a separator between the groups, and a separator is the one widget systray
-// cannot hide, so a provider with nothing to report would leave a divider above
-// nothing. One provider holds that position and the rest are reached through the
-// provider list, which grows without the first level changing shape.
+// It is the first configured provider rather than, say, the busiest one, so the
+// position never moves between two openings of the menu and the first level
+// stays one provider tall however many are configured. The rest are reached
+// through the provider list, which grows without the first level changing shape.
 //
 // The zero Subscription stands in for an empty list, and renders as a menu that
 // is present but has nothing to say yet.
@@ -211,70 +206,111 @@ func (s Subscriptions) Active() Subscription {
 }
 
 // Row is one line of the menu under a single grammar: Label names the thing on
-// the left, Detail is its current value on the right, and Bar is the gauge drawn
-// beside that value. Bar is empty for anything with no bounded percentage — an
-// uncapped balance, a setting, an account field — where a gauge would imply a
+// the left, Detail is its current value on the right, and Gauge is the reading
+// drawn beside that value. Gauge is nil for anything with no bounded percentage —
+// an uncapped balance, a setting, an account field — where a gauge would imply a
 // limit that does not exist.
 type Row struct {
 	Label  string
 	Detail string
-	Bar    string
+	Gauge  *Gauge
 }
 
-// MenuRowTitle lays out one row as a single menu caption: the label on the left,
-// the value and its gauge flush right. A row with nothing to put on the right
-// carries no column break at all, because an empty right column widens every
-// other row in the same menu.
+// Gauge carries numbers rather than a rendering so each platform draws it in
+// its own idiom. Level is already escalated against the local thresholds.
+type Gauge struct {
+	Percent float64
+	Level   quota.Severity
+}
+
+// MenuRowTitle lays out one row as a single Win32 menu caption: the label on the
+// left, the value and its gauge flush right. A row with nothing to put on the
+// right carries no column break at all, because an empty right column widens
+// every other row in the same menu.
 //
 // Every field is neutralized on the way through, since this is the last point
 // before an account name, an organization or a vendor's own meter label reaches
 // the shell.
-//
-// It lives here rather than in the platform glue because it is the one part of the
-// menu's appearance that can be asserted on any host.
 func MenuRowTitle(row Row) string {
-	right := sanitizeMenuField(row.Detail)
-	if row.Bar != "" {
-		if right != "" {
-			right += menuValueGap
-		}
-		right += sanitizeMenuField(row.Bar)
-	}
-	label := sanitizeMenuField(row.Label)
-	if right == "" {
+	label, value := menuColumns(row, true)
+	if value == "" {
 		return label
 	}
-	return label + menuRightAlign + right
+	return label + menuRightAlign + value
 }
 
-// sanitizeMenuField makes one field safe to hand to a Win32 menu item. A title
-// reaches the shell verbatim, where an ampersand selects the character after it
-// as the item's keyboard mnemonic and vanishes from the caption, a tab opens a
-// column break of its own, and a bidirectional format character reorders the row
-// around it. None of that may be reachable from a document this app only reads,
-// and neither may an unbounded length.
-//
-// The bound is applied after the substitutions rather than before, because
-// doubling every ampersand is itself a way to grow the field.
-func sanitizeMenuField(field string) string {
+// MenuRowColumns is the same row for a menu that draws text literally and aligns
+// the two columns itself, as AppKit does. Neither column contains a tab.
+func MenuRowColumns(row Row) (label, value string) {
+	return menuColumns(row, false)
+}
+
+func menuColumns(row Row, escapeMnemonics bool) (label, value string) {
+	value = boundMenuField(row.Detail, escapeMnemonics)
+	if row.Gauge != nil {
+		if value != "" {
+			value += menuValueGap
+		}
+		value += progressBar(row.Gauge.Percent)
+	}
+	return boundMenuField(row.Label, escapeMnemonics), value
+}
+
+// boundMenuField neutralizes one field and bounds its length. A Win32 caption
+// also needs every ampersand doubled, or the shell takes it as a mnemonic marker
+// and hides it. The bound counts a doubled ampersand as two runes, since doubling
+// is itself a way to grow the field, and never cuts a pair: a lone half would
+// mark the ellipsis as a mnemonic.
+func boundMenuField(field string, escapeMnemonics bool) string {
+	neutral := neutralizeText(field)
+	cost := func(r rune) int {
+		if escapeMnemonics && r == menuMnemonicMarker {
+			return 2
+		}
+		return 1
+	}
+	total := 0
+	for _, r := range neutral {
+		total += cost(r)
+	}
+	budget := maxMenuFieldRunes
+	truncated := total > budget
+	if truncated {
+		budget--
+	}
+
 	var safe strings.Builder
-	safe.Grow(len(field))
-	for _, r := range field {
-		switch {
-		case r == menuMnemonicMarker:
+	safe.Grow(len(neutral))
+	for _, r := range neutral {
+		if cost(r) > budget {
+			break
+		}
+		budget -= cost(r)
+		safe.WriteRune(r)
+		if cost(r) == 2 {
 			safe.WriteRune(menuMnemonicMarker)
-			safe.WriteRune(menuMnemonicMarker)
-		case unicode.IsControl(r):
-			// Includes the tab: the only column break in a caption is the one
-			// MenuRowTitle puts there.
-			safe.WriteRune(' ')
-		case unicode.Is(unicode.Cf, r):
-			// Format characters draw nothing and can reorder what follows them.
-		default:
-			safe.WriteRune(r)
 		}
 	}
-	return truncateRunes(safe.String(), maxMenuFieldRunes)
+	if truncated {
+		safe.WriteString(ellipsis)
+	}
+	return safe.String()
+}
+
+// neutralizeText replaces control characters, which break lines or open a
+// column, and drops format characters, which draw nothing and can reorder what
+// follows them.
+func neutralizeText(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r):
+			return ' '
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		default:
+			return r
+		}
+	}, text)
 }
 
 // Presenter turns poll state into the text and icon inputs the platform layer
@@ -293,8 +329,7 @@ func NewPresenter(cfg config.Config) *Presenter {
 // HeaderRow identifies the application: the product on the left, the release in
 // the value column every other row uses. It names the app rather than whatever
 // is being monitored, so what the menu is stays fixed while what it reports
-// changes underneath — which is also what lets the first separator always have
-// something above it, since systray can hide an item but never a separator.
+// changes underneath.
 func (p *Presenter) HeaderRow() Row {
 	return Row{Label: AppName, Detail: versionPrefix + buildinfo.Version}
 }
@@ -427,12 +462,6 @@ func (p *Presenter) AccountRows(sub Subscription) []Row {
 	return rows
 }
 
-// maxAccountRows is the most rows AccountRows can produce, one per field of
-// identity.Account. The platform layer pre-allocates exactly this many rows per
-// provider and can never add another, so a test asserts the ceiling rather than
-// trusting it.
-const maxAccountRows = 3
-
 // capitalizeFirst title-cases the values that reach a caption lowercase: a vendor
 // key, a plan label, a configured model or effort ("anthropic", "max", "opus",
 // "high"). Only the first rune is touched, because the rest is a vendor's own
@@ -465,7 +494,7 @@ func (p *Presenter) MeterRows(sub Subscription, now time.Time) []Row {
 		rows = append(rows, Row{
 			Label:  p.meterTitle(meter, now, statesReset),
 			Detail: p.figure(meter),
-			Bar:    meterBar(meter),
+			Gauge:  p.gauge(meter),
 		})
 	}
 	return rows
@@ -510,20 +539,25 @@ func percentText(percent float64) string {
 	return fmt.Sprintf("%.0f%%", percent)
 }
 
-// meterBar renders a gauge only for a meter whose percentage is bounded by an
+// gauge describes a meter's reading only when its percentage is bounded by an
 // allowance. An uncapped balance reports a zero percent that means "no limit
 // exists", not "nothing consumed", so it gets no gauge.
-func meterBar(meter quota.Meter) string {
+// Its level is escalated by the same rule as IconState, so a row and the icon
+// cannot disagree.
+func (p *Presenter) gauge(meter quota.Meter) *Gauge {
+	var percent float64
 	switch m := meter.(type) {
 	case *quota.Utilization:
-		return progressBar(m.Percent)
+		percent = m.Percent
 	case *quota.Balance:
 		if m.Limit == nil {
-			return ""
+			return nil
 		}
-		return progressBar(m.Percent)
+		percent = m.Percent
+	default:
+		return nil
 	}
-	return ""
+	return &Gauge{Percent: percent, Level: p.cfg.UsageAlerts.SeverityFor(percent, meter.Severity())}
 }
 
 // countdown renders a duration at the precision a user actually reads: minutes
@@ -589,10 +623,10 @@ func (p *Presenter) humanizeError(err error) string {
 // Tooltip renders the hover text for the active subscription.
 //
 // It is a different composition from the menu rather than a copy of it, because
-// maxTooltipRunes leaves room for roughly two menu rows. What survives is the
+// maxTooltipUnits leaves room for only a few short lines. What survives is the
 // pair a glance is for — which window, how full — so the reset countdown and the
-// gauges are dropped: at this budget ten cells per meter would cost more than
-// the figures themselves, and a countdown would cost the second meter entirely.
+// gauges are dropped: the menu is one click away for those, and every unit spent
+// on them is one the next meter cannot have.
 //
 // A meter line is included whole or not at all. Cutting one mid-way removes the
 // figure at the end of it and leaves a line that reads exactly like a meter that
@@ -603,14 +637,14 @@ func (p *Presenter) Tooltip(sub Subscription, now time.Time) string {
 		lines = make([]string, 0, len(snapshot.Meters))
 		for _, meter := range snapshot.Meters {
 			label := p.catalog.MeterLabel(meter.ID(), meter.Label())
-			lines = append(lines, label+labelDetailSeparator+p.figure(meter))
+			lines = append(lines, neutralizeText(label+labelDetailSeparator+p.figure(meter)))
 		}
 	}
 
 	// The trailing status line is prose and is elided instead of dropped: a
 	// sentence still reads when cut short, and on a failure it is the one line
 	// that explains why the figures above it stopped moving.
-	return joinWithinBudget(lines, p.tooltipStatus(sub, now), maxTooltipRunes)
+	return joinWithinBudget(lines, neutralizeText(p.tooltipStatus(sub, now)), maxTooltipUnits)
 }
 
 // tooltipStatus is the status line at tooltip width. A healthy poll states only
@@ -624,16 +658,17 @@ func (p *Presenter) tooltipStatus(sub Subscription, now time.Time) string {
 	return p.catalog.Text(i18n.StatusUpdatedBrief, p.countdown(now.Sub(sub.State.UpdatedAt)))
 }
 
-// joinWithinBudget assembles the tooltip under a hard rune limit: whole lines
-// first, in the order they were given, then the trailing line in whatever room
-// is left. A line that does not fit whole stops the loop rather than being
-// skipped, because the lines are ordered by importance and showing a later one
-// in place of an earlier one would misrepresent which meter is which.
+// joinWithinBudget assembles the tooltip under a hard limit in UTF-16 code
+// units: whole lines first, in the order they were given, then the trailing
+// line in whatever room is left. A line that does not fit whole stops the loop
+// rather than being skipped, because the lines are ordered by importance and
+// showing a later one in place of an earlier one would misrepresent which meter
+// is which.
 func joinWithinBudget(lines []string, trailing string, limit int) string {
 	var text strings.Builder
 	used := 0
 	for _, line := range lines {
-		cost := utf8.RuneCountInString(line)
+		cost := utf16Len(line)
 		if used > 0 {
 			cost++ // the newline that joins it to the line above
 		}
@@ -661,7 +696,7 @@ func joinWithinBudget(lines []string, trailing string, limit int) string {
 	if used > 0 {
 		text.WriteByte('\n')
 	}
-	text.WriteString(truncateRunes(trailing, room))
+	text.WriteString(truncateUTF16(trailing, room))
 	return text.String()
 }
 
@@ -673,6 +708,37 @@ func truncateRunes(text string, limit int) string {
 		return text
 	}
 	return string(runes[:limit-1]) + ellipsis
+}
+
+// truncateUTF16 is truncateRunes for a budget in UTF-16 code units; it never
+// cuts inside a surrogate pair.
+func truncateUTF16(text string, limit int) string {
+	if utf16Len(text) <= limit {
+		return text
+	}
+	budget := limit - utf16Len(ellipsis)
+	if budget < 0 {
+		return ""
+	}
+	var cut strings.Builder
+	for _, r := range text {
+		cost := utf16.RuneLen(r)
+		if cost > budget {
+			break
+		}
+		cut.WriteRune(r)
+		budget -= cost
+	}
+	return cut.String() + ellipsis
+}
+
+// utf16Len is how every Windows text field counts length.
+func utf16Len(text string) int {
+	n := 0
+	for _, r := range text {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }
 
 // IconState reduces a subscription to the three inputs the icon renderer takes.

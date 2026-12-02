@@ -90,9 +90,9 @@ func TestTooltipFitsThePlatformLimit(t *testing.T) {
 			"nothing wired":   {},
 		} {
 			tooltip := presenter.Tooltip(sub, now)
-			if n := utf8.RuneCountInString(tooltip); n > maxTooltipRunes {
-				t.Errorf("%s/%s: tooltip is %d runes, over the %d the shell reads: %q",
-					lang, name, n, maxTooltipRunes, tooltip)
+			if n := utf16Len(tooltip); n > maxTooltipUnits {
+				t.Errorf("%s/%s: tooltip is %d UTF-16 units, over the %d the shell reads: %q",
+					lang, name, n, maxTooltipUnits, tooltip)
 			}
 		}
 	}
@@ -104,7 +104,8 @@ func TestTooltipFitsThePlatformLimit(t *testing.T) {
 func TestTooltipDropsLaterWindowsRatherThanEarlierOnes(t *testing.T) {
 	sub := live()
 	sub.State.Snapshot.Meters = append(sub.State.Snapshot.Meters, &quota.Utilization{
-		MeterID: "anthropic:monthly", Name: "an extra window with a deliberately long name",
+		MeterID: "anthropic:monthly",
+		Name:    "an extra window with a deliberately long name" + strings.Repeat(".", maxTooltipUnits),
 		Percent: 50, Reset: now.Add(time.Hour),
 	})
 
@@ -122,9 +123,19 @@ func TestTooltipDropsLaterWindowsRatherThanEarlierOnes(t *testing.T) {
 func TestTooltipElidesTheStatusLineRatherThanDroppingIt(t *testing.T) {
 	sub := live()
 	sub.State.LastError = &quota.FetchError{Kind: quota.Unauthorized, Err: errors.New("expired")}
+	// Sized to leave the status line a few units whatever the catalogue's wording.
+	const statusRoom = 24
+	used := utf16Len("Session (5h)  23%\nWeekly (7d)  74%\n" + labelDetailSeparator + "50%\n")
+	sub.State.Snapshot.Meters = append(sub.State.Snapshot.Meters, &quota.Utilization{
+		MeterID: "anthropic:monthly", Name: strings.Repeat("m", maxTooltipUnits-used-statusRoom),
+		Percent: 50, Reset: now.Add(time.Hour),
+	})
 
 	tooltip := presenterFor(t, i18n.LangEnUS).Tooltip(sub, now)
 	status := strings.Split(tooltip, "\n")
+	if len(status) != 4 {
+		t.Fatalf("tooltip = %q, want three windows and the status line", tooltip)
+	}
 	last := status[len(status)-1]
 	if !strings.HasPrefix(last, "Credential expired") {
 		t.Errorf("last line = %q, want the failure stated first", last)
@@ -132,8 +143,8 @@ func TestTooltipElidesTheStatusLineRatherThanDroppingIt(t *testing.T) {
 	if !strings.HasSuffix(last, ellipsis) {
 		t.Errorf("last line = %q, want the elision marked", last)
 	}
-	if utf8.RuneCountInString(tooltip) > maxTooltipRunes {
-		t.Errorf("tooltip = %q, over the limit", tooltip)
+	if n := utf16Len(tooltip); n != maxTooltipUnits {
+		t.Errorf("tooltip = %q is %d units, want the budget used exactly", tooltip, n)
 	}
 }
 
@@ -182,20 +193,23 @@ func TestJoinWithinBudgetLeavesNoDanglingSeparator(t *testing.T) {
 		limit    int
 		want     string
 	}{
-		"everything fits":      {[]string{"a", "b"}, "c", 10, "a\nb\nc"},
-		"no room for trailing": {[]string{"aaaa", "bbbb"}, "cc", 9, "aaaa\nbbbb"},
-		"trailing elided":      {[]string{"aaaa"}, "ccccc", 8, "aaaa\ncc…"},
-		"nothing fits at all":  {[]string{"aaaaaaaaaa"}, "bbbb", 3, "bb…"},
-		"no lines at all":      {nil, "status", 10, "status"},
-		"no trailing at all":   {[]string{"a", "b"}, "", 10, "a\nb"},
+		"everything fits":          {[]string{"a", "b"}, "c", 10, "a\nb\nc"},
+		"no room for trailing":     {[]string{"aaaa", "bbbb"}, "cc", 9, "aaaa\nbbbb"},
+		"trailing elided":          {[]string{"aaaa"}, "ccccc", 8, "aaaa\ncc…"},
+		"nothing fits at all":      {[]string{"aaaaaaaaaa"}, "bbbb", 3, "bb…"},
+		"no lines at all":          {nil, "status", 10, "status"},
+		"no trailing at all":       {[]string{"a", "b"}, "", 10, "a\nb"},
+		"astral line fits exactly": {[]string{"😀😀"}, "ab", 4, "😀😀"},
+		"astral line one over":     {[]string{"😀😀"}, "ab", 3, "ab"},
+		"astral trailing elided":   {nil, "😀😀😀", 4, "😀…"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := joinWithinBudget(tc.lines, tc.trailing, tc.limit)
 			if got != tc.want {
 				t.Errorf("joinWithinBudget = %q, want %q", got, tc.want)
 			}
-			if n := utf8.RuneCountInString(got); n > tc.limit {
-				t.Errorf("joinWithinBudget = %q, %d runes over the %d limit", got, n, tc.limit)
+			if n := utf16Len(got); n > tc.limit {
+				t.Errorf("joinWithinBudget = %q, %d units over the %d limit", got, n, tc.limit)
 			}
 			if strings.HasSuffix(got, "\n") || strings.HasPrefix(got, "\n") {
 				t.Errorf("joinWithinBudget = %q, want no dangling newline", got)
@@ -220,5 +234,49 @@ func TestTooltipStatusStatesTheFailureFirst(t *testing.T) {
 	got := presenterFor(t, i18n.LangEnUS).tooltipStatus(sub, now)
 	if !strings.HasPrefix(got, "Unexpected failure") {
 		t.Errorf("tooltip status = %q, want the failure", got)
+	}
+}
+
+// The shell's limit is in UTF-16 code units, so a cut is placed by that count and
+// still falls between runes: half a surrogate pair is not text at all.
+func TestTruncateUTF16(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text  string
+		limit int
+		want  string
+	}{
+		"fits":                      {"abc", 3, "abc"},
+		"one over":                  {"abcd", 3, "ab…"},
+		"accents are one unit each": {"ação", 4, "ação"},
+		"never half a pair":         {"a😀b", 3, "a…"},
+		"pair kept whole":           {"a😀bc", 4, "a😀…"},
+		"room for the ellipsis":     {"abc", 1, "…"},
+		"no room at all":            {"abc", 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := truncateUTF16(tc.text, tc.limit)
+			if got != tc.want {
+				t.Errorf("truncateUTF16(%q, %d) = %q, want %q", tc.text, tc.limit, got, tc.want)
+			}
+			if !utf8.ValidString(got) || utf16Len(got) > tc.limit {
+				t.Errorf("truncateUTF16(%q, %d) = %q is malformed or over the limit", tc.text, tc.limit, got)
+			}
+		})
+	}
+}
+
+func TestUTF16Len(t *testing.T) {
+	for text, want := range map[string]int{
+		"":     0,
+		"abc":  3,
+		"ação": 4,
+		"😀":    2,
+		"a😀b":  4,
+		"\xff": 1, // invalid UTF-8 is encoded as U+FFFD, one unit
+		"…":    1,
+	} {
+		if got := utf16Len(text); got != want {
+			t.Errorf("utf16Len(%q) = %d, want %d", text, got, want)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package anthropic
 import (
 	"encoding/json"
 	"errors"
+	"runtime"
 	"time"
 
 	"github.com/larahfelipe/meterai/internal/credential"
@@ -12,6 +13,11 @@ import (
 // home directory, native or reached over WSL. The literal directory and file
 // names are this package's own knowledge; internal/credential never sees them.
 var credentialRelPath = credential.RelPath{Dir: ".claude", File: ".credentials.json"}
+
+// CredentialsOnDisk reports whether the CLI keeps its token in a file on this
+// platform. On macOS it keeps it in the login Keychain, which this app does not
+// open.
+const CredentialsOnDisk = runtime.GOOS != "darwin"
 
 // NewCredentialCache builds the credential source this vendor's provider reads
 // from. configuredPath is the path pinned in the settings document, or empty

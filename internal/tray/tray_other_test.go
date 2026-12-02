@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !(darwin && cgo)
 
 package tray
 
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/larahfelipe/meterai/internal/config"
 	"github.com/larahfelipe/meterai/internal/i18n"
@@ -28,13 +29,10 @@ func TestRenderWritesEveryMeterAndTheStatusLine(t *testing.T) {
 	render(&out, presenterFor(t, i18n.LangEnUS), Subscriptions{bare()}, now)
 
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	// A blank line, the instant, the app heading, the active provider, one line
-	// per meter, the status line, that provider's entry in the list, the row
-	// heading the submenu behind it, its own copy of the same two meter lines,
-	// its own status line, then the five settings rows. No CLI documents are
-	// given here, so neither preferences row nor any account row appears.
-	if len(lines) != 17 {
-		t.Fatalf("output has %d lines, want 17:\n%s", len(lines), out.String())
+	// Commands and choices are not printed, and with no CLI documents neither
+	// preferences nor account rows appear.
+	if len(lines) != 19 {
+		t.Fatalf("output has %d lines, want 19:\n%s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[1], now.Format("2006-01-02")) {
 		t.Errorf("banner = %q, want the observation instant", lines[1])
@@ -51,39 +49,64 @@ func TestRenderWritesEveryMeterAndTheStatusLine(t *testing.T) {
 	if !strings.Contains(lines[6], "Updated") {
 		t.Errorf("status line = %q", lines[6])
 	}
-	// The settings in force are readable without opening anything, which is what
-	// the menu itself does with them.
+	if lines[7] != "  Providers" {
+		t.Errorf("provider list heading = %q", lines[7])
+	}
 	// The list entry names the vendor alone; the qualifier belongs to the row
 	// heading its submenu, one level in.
-	if lines[7] != "  Anthropic" {
-		t.Errorf("list entry = %q, want the vendor alone", lines[7])
+	if lines[8] != "      Anthropic" {
+		t.Errorf("list entry = %q, want the vendor alone, one level in", lines[8])
 	}
-	if !strings.Contains(lines[8], "Claude Pro") {
-		t.Errorf("submenu heading = %q, want the plan", lines[8])
+	if !strings.HasPrefix(lines[9], "          Anthropic") || !strings.Contains(lines[9], "Claude Pro") {
+		t.Errorf("submenu heading = %q, want the plan, two levels in", lines[9])
 	}
 	// The provider's own submenu carries its own copy of the meter rows, the
 	// same two lines the first level already showed for it.
-	if !strings.Contains(lines[9], "Session (5h)") || !strings.Contains(lines[9], "23%") {
-		t.Errorf("submenu meter line = %q", lines[9])
-	}
-	if !strings.Contains(lines[10], "Weekly (7d)") || !strings.Contains(lines[10], "74%") {
+	if !strings.Contains(lines[10], "Session (5h)") || !strings.Contains(lines[10], "23%") {
 		t.Errorf("submenu meter line = %q", lines[10])
+	}
+	if !strings.Contains(lines[11], "Weekly (7d)") || !strings.Contains(lines[11], "74%") {
+		t.Errorf("submenu meter line = %q", lines[11])
 	}
 	// The provider's own submenu restates its own status too, the same line the
 	// first level already showed for it.
-	if !strings.Contains(lines[11], "Updated") {
-		t.Errorf("submenu status line = %q", lines[11])
+	if !strings.Contains(lines[12], "Updated") {
+		t.Errorf("submenu status line = %q", lines[12])
+	}
+	if lines[13] != "  Settings" {
+		t.Errorf("settings heading = %q", lines[13])
 	}
 	// The usage-alert group states the pair, and each threshold restates its own
 	// half one level in, exactly as the menu does.
-	if !strings.Contains(lines[12], "75%") || !strings.Contains(lines[12], "90%") {
-		t.Errorf("usage alerts line = %q, want both thresholds", lines[12])
+	if !strings.Contains(lines[14], "75%") || !strings.Contains(lines[14], "90%") {
+		t.Errorf("usage alerts line = %q, want both thresholds", lines[14])
 	}
-	if !strings.Contains(lines[13], "75%") || !strings.Contains(lines[14], "90%") {
-		t.Errorf("threshold lines = %q, %q", lines[13], lines[14])
+	if !strings.Contains(lines[15], "75%") || !strings.Contains(lines[16], "90%") {
+		t.Errorf("threshold lines = %q, %q", lines[15], lines[16])
 	}
-	if !strings.Contains(lines[15], "5 min") || !strings.Contains(lines[16], "English (US)") {
-		t.Errorf("settings lines = %q, %q", lines[15], lines[16])
+	if !strings.Contains(lines[17], "5 min") || !strings.Contains(lines[18], "English (US)") {
+		t.Errorf("settings lines = %q, %q", lines[17], lines[18])
+	}
+}
+
+// A label that overruns the column pushes its own value out of line.
+func TestRenderLabelColumnHoldsEveryLabelOfALivePoll(t *testing.T) {
+	for _, lang := range i18n.Available() {
+		presenter := presenterFor(t, lang)
+		var walk func(items []menuItem, depth int)
+		walk = func(items []menuItem, depth int) {
+			for _, item := range items {
+				if item.row.Detail != "" || item.row.Gauge != nil {
+					label := strings.Repeat(nestedIndent, depth) + item.row.Label
+					if width := utf8.RuneCountInString(label); width > labelWidth {
+						t.Errorf("%s: %q is %d columns, over the %d the values align at", lang, label, width, labelWidth)
+					}
+				}
+				walk(item.children, depth+1)
+			}
+		}
+		sub := live()
+		walk(presenter.buildMenu(Subscriptions{sub}, presenter.StatusText(sub, now), now), 0)
 	}
 }
 
@@ -191,11 +214,8 @@ func TestRenderBeforeTheFirstPollWritesNoReading(t *testing.T) {
 	var out bytes.Buffer
 	render(&out, presenterFor(t, i18n.LangEnUS), Subscriptions{{Vendor: "anthropic"}}, now)
 
-	// Nothing has been read yet, so every meter row is absent: a blank line, the
-	// instant, the app heading, the provider named from its key, the status line,
-	// the provider's list entry, its submenu heading, its own status line, and
-	// the five settings rows.
-	if got := strings.Count(out.String(), "\n"); got != 13 {
+	// Nothing has been read yet, so every meter row is absent.
+	if got := strings.Count(out.String(), "\n"); got != 15 {
 		t.Errorf("output has %d lines: %q", got, out.String())
 	}
 	if !strings.Contains(out.String(), "Polling…") {

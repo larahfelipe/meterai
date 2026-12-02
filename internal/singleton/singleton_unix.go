@@ -11,21 +11,32 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// lockPath is a variable so tests can isolate themselves from a real instance
-// running on the development host.
-var lockPath = filepath.Join(os.TempDir(), "meterAI.lock")
+// lockPath is a variable so tests can isolate themselves from a real instance.
+// It sits beside the config document rather than in the temporary directory,
+// which macOS purges of files left unopened for three days: the guard of a
+// long-running instance would go with it.
+var lockPath = defaultLockPath()
+
+func defaultLockPath() string {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "meterAI", "meterAI.lock")
+}
 
 // Acquire takes the single-instance guard using an advisory flock. Unlike a
 // PID file, the lock is released by the kernel when the process dies, so a
 // crash cannot strand it.
-//
-// This path exists for development on Linux; the shipping target is Windows,
-// where the guard is a named kernel mutex.
 func Acquire() (Release, error) {
-	// O_NOFOLLOW: the path is a fixed name in a world-writable directory, so
-	// another account can plant a symlink there and have this process open a file
-	// of its choosing. Refusing to follow one costs nothing here, since the file
-	// this creates is never anything but a lock.
+	if lockPath == "" {
+		return nil, errors.New("locate the OS config directory for the lock file")
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return nil, fmt.Errorf("create lock directory: %w", err)
+	}
+	// O_NOFOLLOW: the file is never anything but a lock, so a symlink planted in
+	// its place has no reason to be followed.
 	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)

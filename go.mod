@@ -2,9 +2,4 @@ module github.com/larahfelipe/meterai
 
 go 1.25.12
 
-require (
-	fyne.io/systray v1.12.2
-	golang.org/x/sys v0.47.0
-)
-
-require github.com/godbus/dbus/v5 v5.1.0 // indirect
+require golang.org/x/sys v0.47.0

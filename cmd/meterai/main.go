@@ -1,5 +1,5 @@
-// Command meterAI is a Windows notification-area monitor for AI subscription
-// usage quotas.
+// Command meterAI is a Windows notification-area and macOS menu bar monitor for
+// AI subscription usage quotas.
 //
 // It is strictly a reader of credentials the official vendor CLIs already
 // wrote: it never performs an OAuth flow, never refreshes a token, and never
@@ -85,32 +85,30 @@ func run() (int, error) {
 	// the only thing that reaches this file is the pinned path the user
 	// configured under that vendor's key — which is the key the provider already
 	// namespaces its meters with (§3.6).
-	claudeCredentials := anthropic.NewCredentialCache(cfg.Providers[anthropic.VendorKey].CredentialPath)
-	claudePoller := poll.New(anthropic.New(claudeCredentials, nil), interval, onPoll)
-	// Account details follow whichever credential the cache resolved, so the name
-	// on screen always belongs to the subscription being polled. The cache reads
-	// off the UI's goroutine and announces itself here, on the same signal the
-	// poller uses: a document that lands between two polls is drawn when it lands
-	// rather than at the next one.
-	claudeAccounts := identity.NewCache(claudeCredentials, redraw)
-	go claudePoller.Run(ctx)
+	var providers []tray.ProviderWiring
+	if anthropic.CredentialsOnDisk {
+		claudeCredentials := anthropic.NewCredentialCache(cfg.Providers[anthropic.VendorKey].CredentialPath)
+		claudePoller := poll.New(anthropic.New(claudeCredentials, nil), interval, onPoll)
+		// Account details follow whichever credential the cache resolved, so the
+		// name on screen always belongs to the subscription being polled. The cache
+		// reads off the UI's goroutine and announces itself on the same signal the
+		// poller uses.
+		claudeAccounts := identity.NewCache(claudeCredentials, redraw)
+		go claudePoller.Run(ctx)
+		providers = append(providers, tray.ProviderWiring{Controller: claudePoller, CLI: claudeAccounts})
+	}
 
 	codexCredentials := openai.NewCredentialCache(cfg.Providers[openai.VendorKey].CredentialPath)
 	codexPoller := poll.New(openai.New(codexCredentials, nil), interval, onPoll)
 	go codexPoller.Run(ctx)
+	providers = append(providers, tray.ProviderWiring{Controller: codexPoller, CLI: openai.NoIdentity{}})
 
-	// tray.Run blocks and, on Windows, must own the main goroutine.
-	//
-	// Providers is a list because the menu is built from one: a second vendor is
-	// another poller and another CLI reader appended here, and nothing in the UI
-	// changes shape to accommodate it.
+	// tray.Run blocks and must own the main goroutine: both Windows and AppKit
+	// tie the UI to the thread that created it.
 	wiring := tray.Wiring{
-		Config:  cfg,
-		Updates: updates,
-		Providers: []tray.ProviderWiring{
-			{Controller: claudePoller, CLI: claudeAccounts},
-			{Controller: codexPoller, CLI: openai.NoIdentity{}},
-		},
+		Config:    cfg,
+		Updates:   updates,
+		Providers: providers,
 		// The tray hands back a whole validated document; only the path stays here.
 		SaveSettings: func(changed config.Config) error { return config.Save(configPath, changed) },
 	}

@@ -373,7 +373,7 @@ func TestUsageAlertRowsCarryTheValuesInForce(t *testing.T) {
 		}
 		// A settings row carries no gauge: a threshold is a boundary, not a
 		// reading, and a bar beside it would imply consumption.
-		if tc.row.Bar != "" {
+		if tc.row.Gauge != nil {
 			t.Errorf("row %+v draws a gauge", tc.row)
 		}
 	}

@@ -97,16 +97,16 @@ func TestRowsGaugeEveryBoundedMeter(t *testing.T) {
 	}}}
 
 	rows := presenterFor(t, i18n.LangEnUS).MeterRows(metering(state), now)
-	if rows[0].Bar != "▄▄▁▁▁▁▁▁▁▁" {
-		t.Errorf("utilization gauge = %q", rows[0].Bar)
+	if g := rows[0].Gauge; g == nil || g.Percent != 23 {
+		t.Errorf("utilization gauge = %+v, want 23%%", g)
 	}
-	if rows[1].Bar != "▄▄▁▁▁▁▁▁▁▁" {
-		t.Errorf("capped balance gauge = %q", rows[1].Bar)
+	if g := rows[1].Gauge; g == nil || g.Percent != 24.68 {
+		t.Errorf("capped balance gauge = %+v, want 24.68%%", g)
 	}
 	// An uncapped balance reports zero percent because no limit exists, not
 	// because nothing was spent: an empty gauge there would invent an allowance.
-	if rows[2].Bar != "" {
-		t.Errorf("uncapped balance gauge = %q, want none", rows[2].Bar)
+	if g := rows[2].Gauge; g != nil {
+		t.Errorf("uncapped balance gauge = %+v, want none", g)
 	}
 }
 
@@ -116,7 +116,7 @@ func TestMenuRowTitleOmitsFieldsTheMeterLacks(t *testing.T) {
 		want string
 	}{
 		"complete row": {
-			Row{Label: "Session (5h) · resets in 2h54", Detail: "23%", Bar: "▄▄▁▁▁▁▁▁▁▁"},
+			Row{Label: "Session (5h) · resets in 2h54", Detail: "23%", Gauge: &Gauge{Percent: 23}},
 			"Session (5h) · resets in 2h54\t23%  ▄▄▁▁▁▁▁▁▁▁",
 		},
 		"no gauge": {
@@ -124,7 +124,7 @@ func TestMenuRowTitleOmitsFieldsTheMeterLacks(t *testing.T) {
 			"Credits\t7.50 USD",
 		},
 		"no figures": {
-			Row{Label: "Weekly", Bar: "▄▄▄▄▄▄▄▁▁▁"},
+			Row{Label: "Weekly", Gauge: &Gauge{Percent: 74}},
 			"Weekly\t▄▄▄▄▄▄▄▁▁▁",
 		},
 		"label only": {
@@ -161,7 +161,7 @@ func TestMenuRowTitlePutsEveryValueInOneColumn(t *testing.T) {
 		if left != row.Label {
 			t.Errorf("left of the break = %q, want the label %q", left, row.Label)
 		}
-		if want := row.Detail + menuValueGap + row.Bar; right != want {
+		if want := row.Detail + menuValueGap + progressBar(row.Gauge.Percent); right != want {
 			t.Errorf("right of the break = %q, want %q", right, want)
 		}
 	}
@@ -250,12 +250,12 @@ func TestMenuRowTitleBoundsTheLengthOfEveryField(t *testing.T) {
 	for name, row := range map[string]Row{
 		"an organization from the CLI's state document": {Label: "Organization", Detail: long},
 		"a vendor label the app only reads":             {Label: long, Detail: "23%"},
-		"a percentage with no stated range":             {Label: "Session (5h)", Detail: long, Bar: long},
+		"a percentage with no stated range":             {Label: "Session (5h)", Detail: long, Gauge: &Gauge{Percent: 1e300}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			title := MenuRowTitle(row)
 			for _, field := range strings.Split(title, menuRightAlign) {
-				if got := utf8.RuneCountInString(field); got > maxMenuFieldRunes*2+len(menuValueGap) {
+				if got := utf8.RuneCountInString(field); got > maxMenuFieldRunes+len(menuValueGap)+meterBarCells {
 					t.Errorf("MenuRowTitle(%+v) drew a %d-rune column", row, got)
 				}
 			}
@@ -266,12 +266,26 @@ func TestMenuRowTitleBoundsTheLengthOfEveryField(t *testing.T) {
 	}
 }
 
-// The bound is applied after the substitutions, because doubling every ampersand
-// is itself a way to grow a field past it.
 func TestMenuRowTitleBoundsAFieldThatGrowsWhileBeingNeutralized(t *testing.T) {
 	row := Row{Label: strings.Repeat("&", maxMenuFieldRunes)}
 	if got := utf8.RuneCountInString(MenuRowTitle(row)); got > maxMenuFieldRunes {
 		t.Errorf("MenuRowTitle(%+v) = %d runes, want at most %d", row, got, maxMenuFieldRunes)
+	}
+}
+
+// A lone ampersand before the ellipsis would draw it as a mnemonic. Both
+// parities are tried, since only one puts the cut inside a pair.
+func TestMenuRowTitleNeverCutsAnEscapedAmpersandInHalf(t *testing.T) {
+	for _, prefix := range []string{"", "a"} {
+		row := Row{Label: prefix + strings.Repeat("&", maxMenuFieldRunes)}
+		title := MenuRowTitle(row)
+		body, found := strings.CutSuffix(title, ellipsis)
+		if !found {
+			t.Fatalf("MenuRowTitle(%q) = %q, want the truncation to be visible", row.Label, title)
+		}
+		if run := len(body) - len(strings.TrimRight(body, "&")); run%2 != 0 {
+			t.Errorf("MenuRowTitle(%q) ends in %d markers before the ellipsis, want an even count", row.Label, run)
+		}
 	}
 }
 
@@ -280,11 +294,46 @@ func TestMenuRowTitleBoundsAFieldThatGrowsWhileBeingNeutralized(t *testing.T) {
 func TestMenuRowTitleKeepsOneColumnBreakUnderHostileInput(t *testing.T) {
 	hostile := "\t\t&&‮\n\t"
 	for _, row := range []Row{
-		{Label: hostile, Detail: hostile, Bar: "▄▁▁▁▁▁▁▁▁▁"},
+		{Label: hostile, Detail: hostile, Gauge: &Gauge{Percent: 10}},
 		{Label: hostile, Detail: hostile},
 	} {
 		if got := strings.Count(MenuRowTitle(row), menuRightAlign); got != 1 {
 			t.Errorf("MenuRowTitle(%+v) carries %d column breaks, want 1", row, got)
+		}
+	}
+}
+
+// AppKit draws a title literally, so the columns it receives keep a single
+// ampersand, and it aligns them itself, so neither may carry a tab.
+func TestMenuRowColumnsAreTheCaptionWithoutWin32Escapes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		row          Row
+		label, value string
+	}{
+		"ampersand kept":      {Row{Label: "R&D", Detail: "a&b"}, "R&D", "a&b"},
+		"no value":            {Row{Label: "Refresh now"}, "Refresh now", ""},
+		"gauge after figure":  {Row{Label: "Session", Detail: "23%", Gauge: &Gauge{Percent: 23}}, "Session", "23%" + menuValueGap + progressBar(23)},
+		"gauge without value": {Row{Label: "Session", Gauge: &Gauge{Percent: 0}}, "Session", progressBar(0)},
+		"hostile text":        {Row{Label: "a\tb‮c", Detail: "1\n2"}, "a bc", "1 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			label, value := MenuRowColumns(tc.row)
+			if label != tc.label || value != tc.value {
+				t.Errorf("MenuRowColumns(%+v) = %q, %q; want %q, %q", tc.row, label, value, tc.label, tc.value)
+			}
+		})
+	}
+}
+
+func TestMenuRowColumnsBoundEveryField(t *testing.T) {
+	long := strings.Repeat("a&", maxMenuFieldRunes*2)
+	label, value := MenuRowColumns(Row{Label: long, Detail: long})
+	for _, field := range []string{label, value} {
+		if got := utf8.RuneCountInString(field); got != maxMenuFieldRunes {
+			t.Errorf("MenuRowColumns drew a %d-rune field, want %d", got, maxMenuFieldRunes)
+		}
+		if !strings.HasSuffix(field, ellipsis) || strings.Contains(field, "&&") {
+			t.Errorf("MenuRowColumns field = %q, want single ampersands cut with an ellipsis", field)
 		}
 	}
 }

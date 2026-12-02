@@ -83,6 +83,11 @@ jobs:
       - name: Vet reports nothing for the Windows target
         run: GOOS=windows go vet ./...
 
+      # Cross-compiled, macOS has no cgo, so this covers its headless variant;
+      # the menu bar glue is vetted on the macOS host below.
+      - name: Vet reports nothing for the macOS target without cgo
+        run: GOOS=darwin go vet ./...
+
       - name: Tests pass under the race detector
         run: go test -short -race ./...
 
@@ -107,6 +112,43 @@ jobs:
       # above; enabling it here would pull in a C toolchain for no new coverage.
       - name: Windows-tagged tests pass
         run: go test -short ./...
+
+  # The menu bar glue is cgo and Objective-C against AppKit, which only a macOS
+  # host with its SDK can compile; no other job sees those files.
+  validate-macos:
+    name: Validate (macOS host)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain go.mod pins
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet reports nothing for the macOS target
+        run: go vet ./...
+
+      - name: Tests pass under the race detector
+        run: go test -short -race ./...
+
+      - name: The menu bar build links
+        run: go build -trimpath -ldflags="-s -w" -o dist/meterAI ./cmd/meterai
+
+      - name: Install govulncheck
+        env:
+          GOTOOLCHAIN: auto
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+
+      - name: Scan the macOS target
+        run: govulncheck ./...
 
   vulnerabilities:
     name: No known vulnerabilities
@@ -269,7 +311,7 @@ jobs:
 
   publish:
     name: Publish the edge release
-    needs: [validate, validate-windows, vulnerabilities, build, reproduce]
+    needs: [validate, validate-windows, validate-macos, vulnerabilities, build, reproduce]
     # Never on a pull request: a fork's branch must not be able to move a
     # release, and the token it runs with is read-only anyway. A manual dispatch
     # is confined to master by the same condition, and only a collaborator with

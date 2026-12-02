@@ -91,6 +91,18 @@ func IsAbsent(err error) bool {
 	return errors.As(err, &f) && (f.Kind == Absent || f.Kind == Unreadable)
 }
 
+// firstLoadable returns the first candidate's credentials, or nil, nil when all
+// are absent. Any other failure stops the search rather than mask a schema change.
+func firstLoadable(candidates []Candidate, decode Decoder) (*Credentials, error) {
+	for _, c := range candidates {
+		creds, err := Load(c.Path, decode)
+		if err == nil || !IsAbsent(err) {
+			return creds, err
+		}
+	}
+	return nil, nil
+}
+
 // Credentials carries only what this app actually uses. The refresh token is
 // deliberately not among them: since the app never refreshes, holding a
 // long-lived secret in process memory for the whole session would be exposure

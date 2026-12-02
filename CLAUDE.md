@@ -1,6 +1,6 @@
 # meterAI — engineering guide
 
-Windows notification-area and macOS menu bar monitor for AI subscription usage quotas. Go 1.25
+Windows notification-area and macOS menu bar monitor for AI subscription usage quotas. Go 1.26
 (go.mod names the exact patch; the vulnerability gate in CI forces it forward whenever the standard
 library it shipped with gets a disclosed CVE), module `github.com/larahfelipe/meterai`. One binary.
 The Windows release has no CGO and is cross-compiled on Linux/WSL; the macOS menu bar glue is cgo and
@@ -37,7 +37,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o /tmp/cred.exe ./internal/c
 ```
 
 **A clean local run does not prove the shipping build compiles.** `singleton_windows.go`,
-`locate_windows.go` and `tray_windows.go` are excluded from every Linux build, vet and test, so
+`locate_windows.go`, `tray_windows.go` and `cmd/meterai/fatal_windows.go` are excluded from every Linux build, vet and test, so
 `GOOS=windows go vet ./...` is not optional. WSL binfmt executes `GOOS=windows go test -c` binaries
 here, which is how `locate_windows_test.go` and `tray_windows_test.go` run. `singleton_windows.go`
 has no tests at all, and `tray_windows_test.go` covers the struct layouts and the native menu build
@@ -181,13 +181,17 @@ exist and the process stays DPI-unaware.
 This app handles someone's credentials, so what it touches has to stay small enough to state in one
 paragraph. README states this to users; widening any item makes that section wrong.
 
-- `wsl.exe -l -q` on Windows, with a fixed argument list and resolved to its absolute path under the
-  system directory (`windows.GetSystemDirectory`) rather than through `PATH`, is **the only process
-  it may ever create**; on macOS it creates none. Nothing is executed inside a distribution; home directories are listed over UNC.
+- `wsl.exe --list --running --quiet` on Windows, with that fixed argument list, `CREATE_NO_WINDOW`
+  and resolved to its absolute path under the system directory (`windows.GetSystemDirectory`) rather
+  than through `PATH`, is **the only process it may ever create**; on macOS it creates none. Nothing
+  is executed inside a distribution; home directories are listed over UNC.
+- Credential discovery and re-reads never start a stopped WSL distribution: the native file is
+  probed before WSL is enumerated, only running distributions are listed, and a resolved or pinned
+  path inside one that is not running is left unread (`credential.loadWithoutBoot`).
 - Any name enumerated from another operating system passes `isPlainName` before it becomes part of a
   path, so a distribution or directory named `..\..\something` cannot reach outside the tree.
 - One network destination per configured provider, and each is that vendor's own API.
-- Files written: the config document, and off Windows the empty `meterAI.lock` beside it, which
+- Files written: the config document (by way of `config.json.tmp`, renamed over it), and off Windows the empty `meterAI.lock` beside it, which
   `singleton` flocks (not in `$TMPDIR`: macOS purges files there left unopened for three days). The
   icon reaches the system in memory. No registry write, no startup or login item, no service, no
   scheduled task or launch agent, no shortcut.
@@ -227,12 +231,13 @@ It is the single input to the retry policy (`poll.backoff`) and to the user-faci
 
 | Kind | Poller reaction |
 |---|---|
-| `Unauthorized`, `Protocol` | `DegradedInterval` — waiting cannot fix these |
+| `Unauthorized`, `Protocol` | `max(DegradedInterval, interval)` — waiting cannot fix these |
 | `RateLimited` | `max(Retry-After, interval)`, with `Retry-After` itself bounded at 24 h |
 | `Transient` | doubles per consecutive failure, capped at `MaxBackoff` — or at the configured interval when the user chose a slower one |
 
 **Backoff may never poll sooner than the configured cadence.** A ceiling below the interval turns
-backoff into the one thing it exists to prevent.
+backoff into the one thing it exists to prevent. A manual refresh is held to `ManualRefreshFloor`
+and, after a `RateLimited` poll, to the `NextPollAt` the vendor's `Retry-After` set.
 
 `credential.FailureKind` is a parallel taxonomy: `Absent`/`Unreadable` mean "try the next candidate"
 (`credential.IsAbsent`), the rest mean "stop and tell the user".
@@ -424,7 +429,7 @@ the same rule so the icon and the menu can never disagree.
   documents change, and that redraw is what asks for them again. Announcing every read — which
   comparing errors by identity would do, since each failed read mints a new value — would make the
   UI schedule the read that notified it, forever.
-- **Time is injected, never called:** `Poller.now`/`Poller.after`, `Cache.now`, `usageapi.Client.now`
+- **Time is injected, never called:** `Poller.now`/`Poller.after`, `credential.Cache.now`/`after`, `usageapi.Client.now`
   — which is also what reaches each vendor's decoder as `observedAt`, so no decoder calls the clock
   either — and explicit `now` parameters throughout `internal/tray`. Keep new code in this shape or
   its tests become clock-dependent.
@@ -462,8 +467,8 @@ price off that one call, and the knowledge of what a `\\wsl.localhost` path is s
   where the price is an open and a model changed in the CLI should reach the menu on the next poll.
 - From a **remote** source, neither is re-read on a cadence. Opening a path under a WSL distribution
   starts that distribution if it is stopped, and a five-minute cadence would keep another operating
-  system awake to redraw a decorative row. `credential.Cache` already refuses to re-read the
-  credential itself for exactly this reason; a caption must not undo that.
+  system awake to redraw a decorative row. `credential.Cache` already refuses to open the
+  credential itself in a stopped distribution for exactly this reason; a caption must not undo that.
 
 `Cache.Invalidate()` is what re-reads a remote source, and it is reached from the Refresh command and
 from nowhere else: the click turns a possible virtual-machine boot from a cost the app imposes into

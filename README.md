@@ -31,7 +31,9 @@ credentials each vendor's official CLI already wrote, so there is nothing to log
 - **No login.** It reads the token each vendor's official CLI stored and never
   modifies it.
 - **Finds the credential itself**: under your home folder, or on Windows inside a
-  WSL2 distribution too.
+  WSL2 distribution that is running. It never starts a stopped distribution to
+  look, so a credential there is found by the first poll that runs while that
+  distribution is up.
 - **Settings in the menu** — the usage-alert thresholds, the polling cadence and
   the interface language (`en-US`, `pt-BR`), applied without a restart.
 - **Small footprint by design**: at most one process created, one network
@@ -61,7 +63,7 @@ valid.
 - Windows 10 or later, or macOS 12 or later, to run.
 - At least one authenticated official CLI: `claude` and/or `codex` on Windows,
   native or inside WSL2; `codex` on macOS (see [Limitations](#limitations)).
-- Go 1.25 or later, to build. On macOS, also the Xcode Command Line Tools
+- Go 1.26 or later, to build. On macOS, also the Xcode Command Line Tools
   (`xcode-select --install`), since the menu bar code is compiled with cgo.
 
 The only dependency is `golang.org/x/sys`. The Windows build needs no CGO.
@@ -217,21 +219,25 @@ These thresholds are combined with the vendor's own severity and the more severe
 of the two wins; the vendor is never overruled downward. They drive every place
 usage is classified, the tray icon's colour included, and a change applies to the
 reading already on screen without waiting for the next poll. A config file that
-exists but cannot be parsed is an error and is never overwritten, and missing
-fields are filled from the defaults, so documents written by earlier releases
-keep working.
+exists but cannot be read or parsed, is larger than 64 KiB, or is not a regular
+file stops the start with that error, shown in a dialog on Windows, and is never
+overwritten. Missing fields are filled from the defaults, so documents written by
+earlier releases keep working.
 
 ## What it touches
 
 The whole footprint, and it is a ceiling rather than a default:
 
-- **At most one process created**: on Windows, `wsl.exe -l -q`, to list WSL
-  distributions — started by its absolute path under `System32`, never through
-  `PATH`, with a fixed argument list. On macOS, none. Nothing is ever executed inside a distribution; its home
+- **At most one process created**: on Windows, `wsl.exe --list --running --quiet`,
+  to list the WSL distributions already running — started by its absolute path
+  under `System32`, never through `PATH`, with that fixed argument list and no
+  window. On macOS, none. Nothing is ever executed inside a distribution; its home
   directories are read over `\\wsl.localhost`.
 - **One network destination per configured provider**: each one that vendor's
-  own API.
-- **Files written, all in the config folder**: `config.json`, and on macOS also
+  own API, at a fixed address. A redirect is reported as an error, never
+  followed.
+- **Files written, all in the config folder**: `config.json` (each save is
+  written to `config.json.tmp` and renamed over it), and on macOS also
   `meterAI.lock`, an empty file whose lock keeps a second instance out. The
   icon is drawn in memory and handed to the system, never written as a file.
 - **Nothing else**: no registry key, no startup or login item, no service, no
@@ -326,6 +332,12 @@ and the message shown, and treating every remote field as optional.
 - **Dependence on each vendor's official CLI.** Without a prior login, and
   without use keeping the token renewed, there is nothing to read for that
   provider.
+- **A CLI inside WSL is read only while its distribution is running.** The app
+  never starts a stopped distribution to find or re-read a credential, including
+  one pinned in `credentialPath`. After a reboot, such a provider shows its
+  credential as expired until the distribution is started, for example by
+  opening its terminal; the next poll, or _Refresh now_, then reads it. A token
+  already read keeps being used until it expires.
 - **OpenAI shows no account details.** Codex's CLI keeps no local account-profile
   document comparable to Claude's `.claude.json`; the closest equivalent is a
   claim inside the `id_token` JWT in `auth.json`, and decoding a bearer-adjacent

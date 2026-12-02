@@ -192,6 +192,13 @@ func TestBackoffNeverPollsFasterThanTheConfiguredCadence(t *testing.T) {
 	if got := backoff(limited, 1, slower); got != slower {
 		t.Errorf("rate-limited delay = %v, want the configured %v", got, slower)
 	}
+	// Waiting cannot fix these, but neither may they poll a slow cadence faster.
+	for _, kind := range []quota.FetchErrorKind{quota.Unauthorized, quota.Protocol} {
+		degraded := &quota.FetchError{Kind: kind, Vendor: "test", Err: errors.New("degraded")}
+		if got := backoff(degraded, 1, slower); got != slower {
+			t.Errorf("%v delay = %v, want the configured %v", kind, got, slower)
+		}
+	}
 }
 
 func TestPollerResetsBackoffAfterRecovery(t *testing.T) {
@@ -309,6 +316,47 @@ func TestRefreshIsRateLimitedByFloor(t *testing.T) {
 	}
 	if provider.calls() != 2 {
 		t.Errorf("provider calls = %d, want 2", provider.calls())
+	}
+}
+
+// A manual refresh may not arrive before a rate limit's Retry-After.
+func TestRefreshHonoursARateLimit(t *testing.T) {
+	limited := &quota.FetchError{Kind: quota.RateLimited, RetryAfter: time.Hour, Err: errors.New("429")}
+	provider := &scriptedProvider{script: []result{{err: limited}, {snapshot: okSnapshot(7)}}}
+	p, h, _ := newHarness(t, provider, DefaultInterval)
+	if _, delay := h.nextCycle(t); delay != time.Hour {
+		t.Fatalf("delay = %v, want the vendor's Retry-After", delay)
+	}
+
+	h.advance(2 * ManualRefreshFloor)
+	if p.Refresh() {
+		t.Error("a refresh inside the vendor's Retry-After must be rejected")
+	}
+	h.advance(time.Hour)
+	if !p.Refresh() {
+		t.Fatal("a refresh once the Retry-After has elapsed must be accepted")
+	}
+	if state, _ := h.nextCycle(t); state.Snapshot == nil {
+		t.Fatal("accepted refresh did not produce a poll")
+	}
+	if provider.calls() != 2 {
+		t.Errorf("provider calls = %d, want 2", provider.calls())
+	}
+}
+
+// Only a rate limit holds a click back past the floor.
+func TestRefreshAfterOtherFailuresWaitsOnlyForTheFloor(t *testing.T) {
+	expired := &quota.FetchError{Kind: quota.Unauthorized, Err: errors.New("401")}
+	provider := &scriptedProvider{script: []result{{err: expired}, {snapshot: okSnapshot(7)}}}
+	p, h, _ := newHarness(t, provider, DefaultInterval)
+	h.nextCycle(t)
+
+	h.advance(ManualRefreshFloor)
+	if !p.Refresh() {
+		t.Fatal("a refresh past the floor after a non-rate-limit failure must be accepted")
+	}
+	if state, _ := h.nextCycle(t); state.Snapshot == nil {
+		t.Fatal("accepted refresh did not produce a poll")
 	}
 }
 

@@ -31,6 +31,7 @@ func main() {
 	code, err := run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "meterAI: %v\n", err)
+		reportFatal(err)
 	}
 	os.Exit(code)
 }

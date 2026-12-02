@@ -35,6 +35,11 @@ type Candidate struct {
 // price is always the same.
 func isRemoteSource(string) bool { return false }
 
+// loadWithoutBoot is Load: no file here is served by a virtual machine.
+func loadWithoutBoot(_ context.Context, path string, decode Decoder) (*Credentials, error) {
+	return Load(path, decode)
+}
+
 // Candidates returns probe paths in decreasing order of confidence.
 func Candidates(_ context.Context, configuredPath string, rel RelPath) ([]Candidate, error) {
 	var out []Candidate
@@ -60,14 +65,8 @@ func Discover(ctx context.Context, configuredPath string, rel RelPath, decode De
 		return Load(configuredPath, decode)
 	}
 	candidates, enumErr := Candidates(ctx, configuredPath, rel)
-	for _, c := range candidates {
-		creds, err := Load(c.Path, decode)
-		if err == nil {
-			return creds, nil
-		}
-		if !IsAbsent(err) {
-			return nil, err
-		}
+	if creds, err := firstLoadable(candidates, decode); creds != nil || err != nil {
+		return creds, err
 	}
 	if enumErr != nil {
 		return nil, enumErr

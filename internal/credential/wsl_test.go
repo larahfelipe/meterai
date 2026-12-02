@@ -180,3 +180,60 @@ func assertPaths(t *testing.T, got, want []string) {
 		}
 	}
 }
+
+// Every form of WSL path yields its distribution, and nothing else is taken for one.
+func TestWSLDistroOf(t *testing.T) {
+	type result struct {
+		distro string
+		remote bool
+	}
+	for path, want := range map[string]result{
+		`\\wsl.localhost\Ubuntu-24.04\home\sample\.claude\.credentials.json`: {"Ubuntu-24.04", true},
+		`\\WSL.LOCALHOST\kali-linux\home\sample\.claude\.credentials.json`:   {"kali-linux", true},
+		`\\wsl$\openSUSE-Tumbleweed\home\sample\.claude\.credentials.json`:   {"openSUSE-Tumbleweed", true},
+		`\\wsl.localhost/Debian/home/sample/.claude/.credentials.json`:       {"Debian", true},
+		`\\wsl.localhost\Imported Distro\root\.claude\.credentials.json`:     {"Imported Distro", true},
+		`\\wsl.localhost\NixOS`:                                  {"NixOS", true},
+		`\\wsl.localhost\\home\sample\.claude\.credentials.json`: {"", true},
+		`C:\Users\sample\.claude\.credentials.json`:              {"", false},
+		`\\fileserver\share\.claude\.credentials.json`:           {"", false},
+		`\\wsl.localhost.example.com\share\.credentials.json`:    {"", false},
+		`\\wsl.localhost`:                                        {"", false},
+		`\\wsl$`:                                                 {"", false},
+		``:                                                       {"", false},
+	} {
+		distro, remote := wslDistroOf(path)
+		if got := (result{distro, remote}); got != want {
+			t.Errorf("wslDistroOf(%q) = %+v, want %+v", path, got, want)
+		}
+	}
+}
+
+func TestParseDistroListKeepsOnlyPlainNames(t *testing.T) {
+	got := parseDistroList("Ubuntu\n  Debian  \n\n..\nbad\\name\nC:\nkali-linux\n")
+	assertPaths(t, got, []string{"Ubuntu", "Debian", "kali-linux"})
+}
+
+func TestParseDistroListOfNothingRunningIsEmpty(t *testing.T) {
+	if got := parseDistroList(""); len(got) != 0 {
+		t.Errorf("parseDistroList(\"\") = %q, want nothing", got)
+	}
+}
+
+func TestIsRunning(t *testing.T) {
+	running := []string{"Ubuntu-24.04", "Debian"}
+	for distro, want := range map[string]bool{
+		"Ubuntu-24.04": true,
+		"ubuntu-24.04": true,
+		"DEBIAN":       true,
+		"Ubuntu":       false,
+		"":             false,
+	} {
+		if got := isRunning(distro, running); got != want {
+			t.Errorf("isRunning(%q) = %v, want %v", distro, got, want)
+		}
+	}
+	if isRunning("Ubuntu", nil) {
+		t.Error("a distribution was reported running with none running")
+	}
+}

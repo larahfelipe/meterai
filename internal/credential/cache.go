@@ -14,14 +14,16 @@ import (
 // minutes for no benefit. The file is re-read only when the cached token
 // approaches expiry, or when it was never read at all.
 //
-// INV: mu guards current, and Token is its only mutator; the cache is safe for
-// concurrent use by the poller and by a user-triggered manual refresh.
-// resolvedPath is atomic rather than guarded because Source must answer while a
-// reload holds mu — see Source.
+// INV: mu guards current and reading, and Token is their only mutator; the cache
+// is safe for concurrent use by the poller and by a user-triggered manual
+// refresh. resolvedPath is atomic rather than guarded because Source must answer
+// while a reload holds mu — see Source.
 type Cache struct {
 	mu sync.Mutex
 	// current is the last successfully parsed credential set, or nil.
 	current *Credentials
+	// reading carries the result of a reload that outlived its wait; nil when none runs.
+	reading chan reloadResult
 	// resolvedPath is the path current came from. Re-reading it directly skips
 	// the wsl.exe distro enumeration on the common path.
 	resolvedPath atomic.Pointer[string]
@@ -30,14 +32,27 @@ type Cache struct {
 	rel            RelPath
 	decode         Decoder
 	skewMargin     time.Duration
-	// now is injected so expiry behaviour is deterministic under test.
-	now func() time.Time
+	// now and after are injected for deterministic tests.
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
+}
+
+type reloadResult struct {
+	creds *Credentials
+	err   error
 }
 
 // DefaultSkewMargin is the headroom applied to token expiry. It absorbs clock
 // drift between this host and the vendor's edge, and the round-trip time of a
 // poll issued just before the boundary.
 const DefaultSkewMargin = 5 * time.Minute
+
+// readTimeout bounds the wait for the credential file: a read over \\wsl.localhost
+// can hang in the kernel, where it cannot be cancelled. It exceeds the 12 s WSL
+// listing bound and stays well under the 300 s poll floor.
+const readTimeout = 30 * time.Second
+
+var errReadTimedOut = errors.New("the credential file did not answer in time")
 
 // NewCache builds a Cache for one vendor's credential file. configuredPath may
 // be empty, in which case discovery falls back to the platform's candidate
@@ -47,7 +62,7 @@ func NewCache(configuredPath string, rel RelPath, decode Decoder, skewMargin tim
 	if skewMargin <= 0 {
 		skewMargin = DefaultSkewMargin
 	}
-	return &Cache{configuredPath: configuredPath, rel: rel, decode: decode, skewMargin: skewMargin, now: time.Now}
+	return &Cache{configuredPath: configuredPath, rel: rel, decode: decode, skewMargin: skewMargin, now: time.Now, after: time.After}
 }
 
 // Token returns credentials usable now, re-reading from disk when the cached
@@ -62,7 +77,7 @@ func (c *Cache) Token(ctx context.Context) (*Credentials, error) {
 		return c.current, nil
 	}
 
-	fresh, err := c.reload(ctx)
+	fresh, err := c.reloadWithin(ctx)
 	if err != nil {
 		if c.current != nil {
 			// The source is momentarily unavailable (distro stopped, UNC
@@ -97,12 +112,35 @@ func (c *Cache) Token(ctx context.Context) (*Credentials, error) {
 	return fresh, nil
 }
 
+// reloadWithin waits at most readTimeout for reload. One that outlives the wait
+// is reused by the next call rather than restarted, so a hung source holds one
+// goroutine. The caller holds c.mu.
+func (c *Cache) reloadWithin(ctx context.Context) (*Credentials, error) {
+	if c.reading == nil {
+		done := make(chan reloadResult, 1)
+		c.reading = done
+		go func() {
+			creds, err := c.reload(ctx)
+			done <- reloadResult{creds, err}
+		}()
+	}
+	select {
+	case r := <-c.reading:
+		c.reading = nil
+		return r.creds, r.err
+	case <-c.after(readTimeout):
+		return nil, &Failure{Kind: Unreadable, Path: c.Source(), Err: errReadTimedOut}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // reload reads the previously resolved path first, falling back to full
 // discovery when that path no longer yields credentials (distro renamed, user
-// re-installed the CLI elsewhere).
+// re-installed the CLI elsewhere, distribution not running).
 func (c *Cache) reload(ctx context.Context) (*Credentials, error) {
 	if path := c.Source(); path != "" {
-		if fresh, err := Load(path, c.decode); err == nil {
+		if fresh, err := loadWithoutBoot(ctx, path, c.decode); err == nil {
 			return fresh, nil
 		}
 	}

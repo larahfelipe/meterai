@@ -209,6 +209,96 @@ func TestSourceDoesNotWaitOnAnInFlightReload(t *testing.T) {
 	}
 }
 
+// stalledSource's decode blocks until release is closed, like a hung transport.
+type stalledSource struct {
+	release chan struct{}
+	mu      sync.Mutex
+	reads   int
+}
+
+func (s *stalledSource) decode(raw []byte, path string) (*Credentials, error) {
+	s.mu.Lock()
+	s.reads++
+	s.mu.Unlock()
+	<-s.release
+	return decodeTestDocument(raw, path)
+}
+
+func (s *stalledSource) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+// A hung read costs one poll, not the poller, and is never started twice.
+func TestTokenGivesUpOnAReadThatDoesNotAnswer(t *testing.T) {
+	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
+	c, _, _ := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
+	source := &stalledSource{release: make(chan struct{})}
+	c.decode = source.decode
+	var waited []time.Duration
+	expire := make(chan time.Time)
+	close(expire)
+	c.after = func(d time.Duration) <-chan time.Time {
+		waited = append(waited, d)
+		return expire
+	}
+	t.Cleanup(func() {
+		select {
+		case <-source.release:
+		default:
+			close(source.release)
+		}
+	})
+
+	for poll := 1; poll <= 2; poll++ {
+		_, err := c.Token(context.Background())
+		var failure *Failure
+		if !errors.As(err, &failure) || failure.Kind != Unreadable || !errors.Is(err, errReadTimedOut) {
+			t.Fatalf("poll %d: err = %v, want an Unreadable timeout", poll, err)
+		}
+	}
+	if len(waited) != 2 || waited[0] != readTimeout {
+		t.Errorf("waits = %v, want two of %v", waited, readTimeout)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for source.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := source.count(); got != 1 {
+		t.Fatalf("reads = %d, want the one stalled read and no other", got)
+	}
+
+	// The in-flight read is the one that answers.
+	close(source.release)
+	c.after = func(time.Duration) <-chan time.Time { return nil }
+	got, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token after recovery: %v", err)
+	}
+	if got.AccessToken.Reveal() != "TOKEN-A" {
+		t.Error("unexpected token")
+	}
+	if source.count() != 1 {
+		t.Errorf("reads = %d, want the recovered read reused rather than repeated", source.count())
+	}
+}
+
+func TestTokenStopsWaitingWhenItsContextEnds(t *testing.T) {
+	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
+	c, _, _ := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
+	source := &stalledSource{release: make(chan struct{})}
+	c.decode = source.decode
+	c.after = func(time.Duration) <-chan time.Time { return nil }
+	t.Cleanup(func() { close(source.release) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Token(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
 func TestCacheIsConcurrencySafe(t *testing.T) {
 	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
 	c, _, _ := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))

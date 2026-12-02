@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,6 +28,9 @@ const (
 	// secret today, but it does hold a path into the user's credential store.
 	configFileMode = 0o600
 	configDirMode  = 0o700
+
+	// maxConfigBytes bounds the read; Save writes well under a kilobyte.
+	maxConfigBytes = 64 << 10
 )
 
 // Duration wraps time.Duration so the config file carries "5m" rather than a
@@ -193,7 +197,7 @@ func DefaultPath() (string, error) {
 // exist. A file that exists but cannot be parsed is an error: overwriting it
 // would destroy settings the user meant to keep.
 func Load(path string) (Config, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readDocument(path)
 	if errors.Is(err, os.ErrNotExist) {
 		defaults := Default()
 		if writeErr := Save(path, defaults); writeErr != nil {
@@ -219,8 +223,34 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// readDocument refuses anything but a regular file: a FIFO or a device in its
+// place would block the start.
+func readDocument(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxConfigBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxConfigBytes {
+		return nil, fmt.Errorf("larger than %d bytes", maxConfigBytes)
+	}
+	return raw, nil
+}
+
 // Save writes the config atomically: a crash mid-write leaves the previous file
 // intact rather than a truncated document that fails to parse on next start.
+// The single-instance guard makes the caller the only writer.
 func Save(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), configDirMode); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
@@ -232,12 +262,16 @@ func Save(path string, cfg Config) error {
 	encoded = append(encoded, '\n')
 
 	// The temporary file must share a directory with the target so the rename
-	// stays within one filesystem and is therefore atomic.
-	temp, err := os.CreateTemp(filepath.Dir(path), fileName+".tmp*")
+	// stays within one filesystem and is therefore atomic. The fixed name lets
+	// the next save replace one a crash left behind; O_EXCL refuses a link.
+	tempName := path + ".tmp"
+	if err := os.Remove(tempName); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale temporary config: %w", err)
+	}
+	temp, err := os.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, configFileMode)
 	if err != nil {
 		return fmt.Errorf("create temporary config: %w", err)
 	}
-	tempName := temp.Name()
 	defer func() {
 		// No-op once the rename succeeded; cleans up every failure path.
 		_ = os.Remove(tempName)

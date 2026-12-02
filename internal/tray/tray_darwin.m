@@ -37,27 +37,33 @@ static NSMenu *menuFrom(uintptr_t handle) {
 	return (__bridge NSMenu *)(void *)handle;
 }
 
+// These also run outside [NSApp run], where no autorelease pool is ever
+// drained, so each brings its own.
 bool mtOpen(void) {
 	if (!NSThread.isMainThread) {
 		return false;
 	}
-	[NSApplication sharedApplication];
-	// An accessory has no Dock icon and no menu bar of its own.
-	[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-	controller = [MTMenuController new];
-	NSMenu *menu = [NSMenu new];
-	menu.autoenablesItems = NO;
-	menu.delegate = controller;
-	statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-	statusItem.menu = menu;
+	@autoreleasepool {
+		[NSApplication sharedApplication];
+		// An accessory has no Dock icon and no menu bar of its own.
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+		controller = [MTMenuController new];
+		NSMenu *menu = [NSMenu new];
+		menu.autoenablesItems = NO;
+		menu.delegate = controller;
+		statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+		statusItem.menu = menu;
+	}
 	return true;
 }
 
 void mtRun(void) {
 	[NSApp run];
-	[NSStatusBar.systemStatusBar removeStatusItem:statusItem];
-	statusItem = nil;
-	controller = nil;
+	@autoreleasepool {
+		[NSStatusBar.systemStatusBar removeStatusItem:statusItem];
+		statusItem = nil;
+		controller = nil;
+	}
 }
 
 // stop: takes effect only after the run loop handles one more event.
@@ -89,19 +95,23 @@ void mtPostStop(void) {
 }
 
 bool mtSetIcon(const void *png, long length) {
-	NSImage *image = [[NSImage alloc] initWithData:[NSData dataWithBytes:png length:(NSUInteger)length]];
-	if (image == nil) {
-		return false;
+	@autoreleasepool {
+		NSImage *image = [[NSImage alloc] initWithData:[NSData dataWithBytes:png length:(NSUInteger)length]];
+		if (image == nil) {
+			return false;
+		}
+		image.size = NSMakeSize(iconPoints, iconPoints);
+		statusItem.button.image = image;
+		return true;
 	}
-	image.size = NSMakeSize(iconPoints, iconPoints);
-	statusItem.button.image = image;
-	return true;
 }
 
 void mtSetTooltip(const char *bytes, long length) {
-	NSString *tip = text(bytes, length);
-	statusItem.button.toolTip = tip;
-	statusItem.button.accessibilityLabel = tip;
+	@autoreleasepool {
+		NSString *tip = text(bytes, length);
+		statusItem.button.toolTip = tip;
+		statusItem.button.accessibilityLabel = tip;
+	}
 }
 
 void mtMenuAddSeparator(uintptr_t menu) {

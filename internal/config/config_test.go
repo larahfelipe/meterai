@@ -80,7 +80,7 @@ func TestDefaultPathSurfacesAnUnresolvableConfigDirectory(t *testing.T) {
 }
 
 func TestLoadSurfacesAGenericReadErrorWithoutOverwriting(t *testing.T) {
-	// A directory at the config path fails ReadFile with something other than
+	// A directory at the config path fails the read with something other than
 	// ErrNotExist; Load must report it rather than treat it as "absent" and
 	// attempt to write defaults over it.
 	path := filepath.Join(t.TempDir(), fileName)
@@ -89,6 +89,54 @@ func TestLoadSurfacesAGenericReadErrorWithoutOverwriting(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("a directory at the config path must be a read error")
+	}
+}
+
+func TestLoadRefusesAnOversizedDocumentWithoutOverwriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), fileName)
+	oversized := append([]byte("{}"), strings.Repeat(" ", maxConfigBytes)...)
+	if err := os.WriteFile(path, oversized, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("a document past maxConfigBytes must be refused")
+	}
+	if got, err := os.ReadFile(path); err != nil || len(got) != len(oversized) {
+		t.Errorf("the refused document was changed (err %v, %d bytes)", err, len(got))
+	}
+}
+
+func TestLoadAcceptsADocumentAtTheBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), fileName)
+	atBound := append([]byte("{}"), strings.Repeat(" ", maxConfigBytes-2)...)
+	if err := os.WriteFile(path, atBound, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("a document of exactly maxConfigBytes must load: %v", err)
+	}
+}
+
+// A temporary file a crash left behind is replaced, not joined by another.
+func TestSaveReplacesATemporaryFileACrashLeftBehind(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, fileName)
+	if err := os.WriteFile(path+".tmp", []byte("{\"truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Save(path, Default()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != fileName {
+		t.Errorf("directory holds %v, want only %q", entries, fileName)
+	}
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load after Save: %v", err)
 	}
 }
 

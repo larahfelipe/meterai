@@ -4,6 +4,7 @@ package credential
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,47 +21,64 @@ import (
 // the host has WSL installed: enumeration succeeding or failing is exactly the
 // difference these tests are written not to depend on.
 
-func TestCandidatesAlwaysOfferTheNativeWindowsPath(t *testing.T) {
+func TestLocalCandidatesOfferTheNativeWindowsPath(t *testing.T) {
 	profile := t.TempDir()
 	t.Setenv("USERPROFILE", profile)
 
-	// The error is deliberately ignored: on a host with no WSL, enumeration
-	// fails, and the contract is that the native candidate survives it.
-	candidates, _ := Candidates(context.Background(), "", testRel)
-
 	want := filepath.Join(profile, testRel.Dir, testRel.File)
 	found := false
-	for _, c := range candidates {
+	for _, c := range localCandidates("", testRel) {
 		if c.Origin == OriginNativeWindows && c.Path == want {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("candidates = %+v, want the native path %q", candidates, want)
+		t.Errorf("local candidates lack the native path %q", want)
 	}
 }
 
-// A broken or absent WSL installation must degrade discovery, never block it.
-func TestCandidatesSurviveAFailedDistributionEnumeration(t *testing.T) {
+// The native file is found whatever wsl.exe does.
+func TestDiscoverFindsTheNativeFileWhateverWSLDoes(t *testing.T) {
 	profile := t.TempDir()
 	t.Setenv("USERPROFILE", profile)
+	native := filepath.Join(profile, testRel.Dir, testRel.File)
+	if err := os.MkdirAll(filepath.Dir(native), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(native, testDocument("TOKEN", 1785022579691), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	candidates, err := Candidates(context.Background(), "", testRel)
-	if err != nil && len(candidates) == 0 {
-		t.Fatalf("enumeration failed with %v and returned nothing to probe", err)
+	got, err := Discover(context.Background(), "", testRel, decodeTestDocument)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if got.Source != native {
+		t.Errorf("Source = %q, want %q", got.Source, native)
 	}
 }
 
-func TestCandidatesPutTheConfiguredPathFirst(t *testing.T) {
+func TestLocalCandidatesPutTheConfiguredPathFirst(t *testing.T) {
 	t.Setenv("USERPROFILE", t.TempDir())
 	const pinned = `C:\pinned\.testvendor\creds.json`
 
-	candidates, _ := Candidates(context.Background(), pinned, testRel)
+	candidates := localCandidates(pinned, testRel)
 	if len(candidates) == 0 || candidates[0].Path != pinned {
 		t.Fatalf("candidates = %+v, want %q first", candidates, pinned)
 	}
 	if candidates[0].Origin != OriginConfigured {
 		t.Errorf("origin = %v, want OriginConfigured", candidates[0].Origin)
+	}
+}
+
+// A path in a stopped distribution is never opened. No real distribution has this name.
+func TestLoadWithoutBootLeavesAStoppedDistributionUnread(t *testing.T) {
+	const path = `\\wsl.localhost\meterai-test-not-a-distro\home\sample\.testvendor\creds.json`
+
+	_, err := loadWithoutBoot(context.Background(), path, decodeTestDocument)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Kind != Unreadable {
+		t.Fatalf("err = %v, want an Unreadable failure", err)
 	}
 }
 
@@ -99,11 +117,8 @@ func TestWSLExecutableIgnoresPATH(t *testing.T) {
 func TestWSLCandidatesStayInsideTheirDistribution(t *testing.T) {
 	t.Setenv("USERPROFILE", t.TempDir())
 
-	candidates, _ := Candidates(context.Background(), "", testRel)
+	candidates, _ := wslCandidates(context.Background(), testRel)
 	for _, c := range candidates {
-		if c.Origin != OriginWSL {
-			continue
-		}
 		if !strings.HasPrefix(c.Path, wslUNCRoot+`\`+c.Distro+`\`) {
 			t.Errorf("candidate %q is outside distribution %q", c.Path, c.Distro)
 		}

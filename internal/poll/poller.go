@@ -26,11 +26,11 @@ const (
 
 	// DegradedInterval applies to failures no retry can clear: an expired
 	// credential needs the user to run their CLI, and a schema change needs a
-	// new release.
+	// new release. A slower configured cadence still governs.
 	DegradedInterval = 15 * time.Minute
 
 	// ManualRefreshFloor is the minimum spacing between user-triggered polls,
-	// so that clicking refresh repeatedly cannot outpace the automatic cadence.
+	// so that a burst of clicks costs the vendor one request.
 	ManualRefreshFloor = 60 * time.Second
 )
 
@@ -136,14 +136,14 @@ func (p *Poller) State() State {
 	return p.state
 }
 
-// Refresh requests an immediate poll. It reports false when the request was
-// rejected because the previous poll is more recent than ManualRefreshFloor,
-// which lets the UI say so instead of appearing to do nothing.
+// Refresh requests an immediate poll. It reports false when rejected, so the UI
+// can say so: the previous poll is inside ManualRefreshFloor, or the vendor
+// rate-limited it and the wait it asked for has not elapsed.
 func (p *Poller) Refresh() bool {
 	now := p.now()
 
 	p.mu.Lock()
-	if !p.lastPollAt.IsZero() && now.Sub(p.lastPollAt) < ManualRefreshFloor {
+	if (!p.lastPollAt.IsZero() && now.Sub(p.lastPollAt) < ManualRefreshFloor) || p.rateLimitedAt(now) {
 		p.mu.Unlock()
 		return false
 	}
@@ -159,6 +159,13 @@ func (p *Poller) Refresh() bool {
 	default:
 	}
 	return true
+}
+
+// rateLimitedAt reports whether the last poll was rate-limited and the next one
+// it scheduled is still in the future. The caller holds p.mu.
+func (p *Poller) rateLimitedAt(now time.Time) bool {
+	var fe *quota.FetchError
+	return errors.As(p.state.LastError, &fe) && fe.Kind == quota.RateLimited && now.Before(p.state.NextPollAt)
 }
 
 // Run polls until ctx is cancelled. It polls once immediately so the UI has
@@ -218,7 +225,7 @@ func backoff(err error, consecutiveFailures int, interval time.Duration) time.Du
 			}
 			return interval
 		case quota.Unauthorized, quota.Protocol:
-			return DegradedInterval
+			return max(DegradedInterval, interval)
 		}
 	}
 	// The ceiling is never below the configured cadence: a user who asked to be

@@ -11,6 +11,14 @@ import (
 // locate_windows.go, which no automated check on a Linux host can exercise.
 
 const (
+	// wslUNCRoot is the modern WSL2 network path. Preferred over the legacy
+	// \\wsl$ prefix, which remains only as a compatibility alias.
+	wslUNCRoot = `\\wsl.localhost`
+	// wslLegacyUNCRoot is the prefix WSL used before wsl.localhost and still
+	// honours. Nothing here builds one, but a user may well have pinned one in
+	// credentialPath, and it reaches the same distribution at the same price.
+	wslLegacyUNCRoot = `\\wsl$`
+
 	// wslHomeParent and wslRootHome are the two places a Linux login home can be.
 	// Everything else — a home relocated to /opt, /srv or a mount — is out of
 	// reach here by design and is what the credentialPath setting exists for.
@@ -103,4 +111,40 @@ func isPlainName(name string) bool {
 		return false
 	}
 	return !strings.ContainsAny(name, `\/:`)
+}
+
+// wslDistroOf reports whether path is served by a WSL distribution, and which.
+// The root is matched without regard to case, as Windows paths are.
+func wslDistroOf(path string) (distro string, remote bool) {
+	for _, root := range [...]string{wslUNCRoot, wslLegacyUNCRoot} {
+		if len(path) <= len(root) || !strings.EqualFold(path[:len(root)], root) {
+			continue
+		}
+		if sep := path[len(root)]; sep != '\\' && sep != '/' {
+			continue
+		}
+		distro = path[len(root)+1:]
+		if end := strings.IndexAny(distro, `\/`); end >= 0 {
+			distro = distro[:end]
+		}
+		return distro, true
+	}
+	return "", false
+}
+
+// parseDistroList keeps only names usable as one path component: a
+// distribution's name is chosen by whoever registered it.
+func parseDistroList(listing string) []string {
+	var out []string
+	for _, line := range strings.Split(listing, "\n") {
+		if name := strings.TrimSpace(line); isPlainName(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// isRunning ignores case, as Windows does when resolving a distribution in a UNC path.
+func isRunning(distro string, running []string) bool {
+	return slices.ContainsFunc(running, func(name string) bool { return strings.EqualFold(name, distro) })
 }

@@ -34,7 +34,7 @@ const (
 	// version the executable does not declare.
 	clientUserAgent = buildinfo.Name + "/" + buildinfo.Version + " (usage-monitor)"
 
-	// requestTimeout bounds one poll end to end. It is well under
+	// requestTimeout bounds one request end to end. It is well under
 	// poll.DefaultInterval, so a wedged endpoint can never overlap two polls.
 	requestTimeout = 20 * time.Second
 
@@ -102,16 +102,18 @@ type Client struct {
 	now func() time.Time
 }
 
-// New builds a Client. A nil httpClient selects one with a bounded timeout;
-// Go's default redirect policy already strips the Authorization header on a
-// cross-host redirect, which is what prevents the token from reaching a third
-// party if an endpoint is ever redirected.
+// New builds a Client. A nil httpClient selects one with a bounded timeout that
+// follows no redirect.
 func New(endpoint Endpoint, creds CredentialSource, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: requestTimeout}
+		httpClient = &http.Client{Timeout: requestTimeout, CheckRedirect: refuseRedirect}
 	}
 	return &Client{endpoint: endpoint, creds: creds, client: httpClient, now: time.Now}
 }
+
+// refuseRedirect makes a 3xx a Protocol failure: following it would let a
+// response choose where the token and the vendor's headers go.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (c *Client) Vendor() string { return c.endpoint.Vendor }
 

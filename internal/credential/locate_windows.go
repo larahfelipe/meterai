@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -41,28 +42,26 @@ type Candidate struct {
 	Distro string
 }
 
+// wslExeName is the launcher the WSL optional component installs in the system
+// directory. It is never resolved through PATH: a PATH lookup starts whichever
+// executable of that name comes first, so any directory ahead of System32 that is
+// writable by something other than an administrator becomes a way to have this
+// process launch a program of someone else's choosing.
+const wslExeName = "wsl.exe"
+
+// wslListRunningArgs is the only argument list wsl.exe gets. It starts no
+// distribution, and only the running ones it lists are ever read.
+var wslListRunningArgs = [...]string{"--list", "--running", "--quiet"}
+
 const (
-	// wslUNCRoot is the modern WSL2 network path. Preferred over the legacy
-	// \\wsl$ prefix, which remains only as a compatibility alias.
-	wslUNCRoot = `\\wsl.localhost`
-	// wslExeName is the launcher the WSL optional component installs in the
-	// system directory. It is never resolved through PATH: a PATH lookup starts
-	// whichever executable of that name comes first, so any directory ahead of
-	// System32 that is writable by something other than an administrator becomes
-	// a way to have this process launch a program of someone else's choosing.
-	wslExeName = "wsl.exe"
+	// wslEnumTimeout bounds the listing; a hang here means the WSL service is wedged.
+	wslEnumTimeout = 10 * time.Second
+	// wslPipeGrace bounds Wait once wsl.exe exits, should a descendant hold its pipes.
+	wslPipeGrace = 2 * time.Second
 )
 
-// wslEnumTimeout bounds distro enumeration, which only queries the service
-// registry and never boots a distro. A hang here means the WSL service itself is
-// wedged.
-//
-// It is the only timeout left: resolving a home directory used to boot the
-// distribution to run a shell in it, and now reads the filesystem instead.
-const wslEnumTimeout = 10 * time.Second
-
 // systemDistros are shipped by other products and never contain a user's CLI
-// state. Probing them would boot a VM for nothing.
+// state.
 var systemDistros = map[string]struct{}{
 	"docker-desktop":       {},
 	"docker-desktop-data":  {},
@@ -70,16 +69,11 @@ var systemDistros = map[string]struct{}{
 	"rancher-desktop-data": {},
 }
 
-// Candidates returns probe paths in decreasing order of confidence. Enumerating
-// WSL distros spawns wsl.exe once, with a fixed argument list and no shell; if
-// that fails the Windows-native candidates are still returned, so a broken WSL
-// install degrades rather than blocks discovery.
-//
-// Nothing is executed inside a distribution. Its home directories are read over
-// the same \\wsl.localhost transport the credential is read through, which is
-// why an unusual home location is out of reach and the credentialPath setting is
-// the answer for it.
-func Candidates(ctx context.Context, configuredPath string, rel RelPath) ([]Candidate, error) {
+var errDistroStopped = errors.New("the WSL distribution serving this file is not running")
+
+// localCandidates returns the probe paths on this host's own filesystem, most
+// confident first.
+func localCandidates(configuredPath string, rel RelPath) []Candidate {
 	var out []Candidate
 	if configuredPath != "" {
 		out = append(out, Candidate{Path: configuredPath, Origin: OriginConfigured})
@@ -90,11 +84,25 @@ func Candidates(ctx context.Context, configuredPath string, rel RelPath) ([]Cand
 			Origin: OriginNativeWindows,
 		})
 	}
-	distros, err := listDistros(ctx)
+	return out
+}
+
+// wslCandidates returns the probe paths inside every running distribution.
+//
+// Nothing is executed inside a distribution. Its home directories are read over
+// the same \\wsl.localhost transport the credential is read through, which is
+// why an unusual home location is out of reach and the credentialPath setting is
+// the answer for it.
+func wslCandidates(ctx context.Context, rel RelPath) ([]Candidate, error) {
+	distros, err := runningDistros(ctx)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
+	var out []Candidate
 	for _, d := range distros {
+		if _, isSystem := systemDistros[strings.ToLower(d)]; isSystem {
+			continue
+		}
 		for _, path := range wslCredentialPaths(wslUNCRoot+`\`+d, rel, readDirNames) {
 			out = append(out, Candidate{Path: path, Origin: OriginWSL, Distro: d})
 		}
@@ -102,28 +110,13 @@ func Candidates(ctx context.Context, configuredPath string, rel RelPath) ([]Cand
 	return out, nil
 }
 
-// wslLegacyUNCRoot is the prefix WSL used before wsl.localhost and still honours.
-// Nothing here builds one, but a user may well have pinned one in credentialPath,
-// and it reaches the same distribution at the same price.
-const wslLegacyUNCRoot = `\\wsl$`
-
 // isRemoteSource reports whether a path is served by a WSL distribution, and so
 // whether opening it can cost the boot of a stopped one rather than an open.
-//
-// Comparison is case-insensitive because these are Windows paths and the user may
-// have typed this one into the settings document by hand.
 func isRemoteSource(path string) bool {
-	for _, root := range [...]string{wslUNCRoot, wslLegacyUNCRoot} {
-		if len(path) > len(root) && strings.EqualFold(path[:len(root)], root) &&
-			(path[len(root)] == '\\' || path[len(root)] == '/') {
-			return true
-		}
-	}
-	return false
+	_, remote := wslDistroOf(path)
+	return remote
 }
 
-// readDirNames lists a directory's entry names. Reaching a stopped distribution
-// this way starts it, exactly as opening the credential file would.
 func readDirNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -140,22 +133,22 @@ func readDirNames(dir string) ([]string, error) {
 // and unreadable candidates are skipped; a malformed or incomplete file is
 // returned immediately, because silently falling through would mask a CLI
 // schema change behind a stale secondary source.
+//
+// The native file is probed first, so wsl.exe never starts on a host that has it,
+// and a broken WSL installation degrades discovery rather than blocking it.
 func Discover(ctx context.Context, configuredPath string, rel RelPath, decode Decoder) (*Credentials, error) {
 	// An explicitly configured path is authoritative. Falling back to another
 	// candidate would silently monitor a different account than the one the
 	// user pinned, with no visible difference in the UI.
 	if configuredPath != "" {
-		return Load(configuredPath, decode)
+		return loadWithoutBoot(ctx, configuredPath, decode)
 	}
-	candidates, enumErr := Candidates(ctx, configuredPath, rel)
-	for _, c := range candidates {
-		creds, err := Load(c.Path, decode)
-		if err == nil {
-			return creds, nil
-		}
-		if !IsAbsent(err) {
-			return nil, err
-		}
+	if creds, err := firstLoadable(localCandidates("", rel), decode); creds != nil || err != nil {
+		return creds, err
+	}
+	candidates, enumErr := wslCandidates(ctx, rel)
+	if creds, err := firstLoadable(candidates, decode); creds != nil || err != nil {
+		return creds, err
 	}
 	if enumErr != nil {
 		return nil, enumErr
@@ -163,28 +156,27 @@ func Discover(ctx context.Context, configuredPath string, rel RelPath, decode De
 	return nil, &Failure{Kind: Absent, Path: "", Err: errors.New("no candidate path holds CLI credentials; configure the path manually")}
 }
 
-func listDistros(ctx context.Context) ([]string, error) {
-	raw, err := runWSL(ctx, wslEnumTimeout, "-l", "-q")
+// loadWithoutBoot is Load, except that a file in a distribution that is not
+// running is reported Unreadable instead of opened.
+func loadWithoutBoot(ctx context.Context, path string, decode Decoder) (*Credentials, error) {
+	if distro, remote := wslDistroOf(path); remote {
+		running, err := runningDistros(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !isRunning(distro, running) {
+			return nil, &Failure{Kind: Unreadable, Path: path, Err: errDistroStopped}
+		}
+	}
+	return Load(path, decode)
+}
+
+func runningDistros(ctx context.Context) ([]string, error) {
+	raw, err := runWSL(ctx, wslEnumTimeout, wslListRunningArgs[:]...)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, line := range strings.Split(raw, "\n") {
-		name := strings.TrimSpace(line)
-		if name == "" {
-			continue
-		}
-		if _, isSystem := systemDistros[strings.ToLower(name)]; isSystem {
-			continue
-		}
-		// The name is about to become a path component. wsl.exe is trusted, but
-		// the distribution name is chosen by whoever registered it.
-		if !isPlainName(name) {
-			continue
-		}
-		out = append(out, name)
-	}
-	return out, nil
+	return parseDistroList(raw), nil
 }
 
 // wslExecutable names the launcher by its absolute path under the real system
@@ -210,6 +202,9 @@ func runWSL(ctx context.Context, timeout time.Duration, args ...string) (string,
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, executable, args...)
+	// Otherwise the console program gets a window of its own, flashing on every listing.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.WaitDelay = wslPipeGrace
 	// WSL_UTF8 makes wsl.exe emit UTF-8 (WSL >= 0.64.0). decodeWSLOutput still
 	// handles UTF-16LE so that older builds keep working.
 	cmd.Env = append(os.Environ(), "WSL_UTF8=1")

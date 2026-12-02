@@ -127,6 +127,31 @@ func TestNewAppliesABoundedTimeoutWhenNoClientIsGiven(t *testing.T) {
 	}
 }
 
+// The shipping client follows no redirect.
+func TestFetchFollowsNoRedirect(t *testing.T) {
+	followed := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("/usage", func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "https://vendor.invalid/elsewhere", http.StatusFound)
+	})
+	mux.HandleFunc("/elsewhere", func(http.ResponseWriter, *http.Request) { followed = true })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	c := New(testEndpoint(new(recordingDecoder).decode), stubCredentials{creds: validCredentials()}, nil)
+	c.client.Transport = rewriteHost{base: server.URL}
+	c.now = func() time.Time { return observedAt }
+
+	_, err := c.Fetch(context.Background())
+	var fe *quota.FetchError
+	if !errors.As(err, &fe) || fe.Kind != quota.Protocol || fe.Status != http.StatusFound {
+		t.Fatalf("err = %v, want a Protocol failure carrying the redirect status", err)
+	}
+	if followed {
+		t.Error("the redirect was followed")
+	}
+}
+
 func TestFetchSurfacesCredentialSourceFailureAsUnauthorized(t *testing.T) {
 	sourceErr := errors.New("no candidate path holds CLI credentials")
 	c := newTestClient(t, testEndpoint(nil), func(http.ResponseWriter, *http.Request) {

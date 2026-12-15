@@ -67,7 +67,7 @@ var (
 
 func shellNotifyIcon(message uint32, data *notifyIconData) (ok bool) {
 	r0, _, _ := syscall.SyscallN(procShell_NotifyIconW.Addr(), uintptr(message), uintptr(unsafe.Pointer(data)))
-	ok = r0 != 0
+	ok = uint32(r0) != 0
 	return
 }
 
@@ -110,7 +110,7 @@ func defWindowProc(hwnd windows.HWND, message uint32, wParam uintptr, lParam uin
 
 func destroyIcon(icon windows.Handle) (err error) {
 	r1, _, e1 := syscall.SyscallN(procDestroyIcon.Addr(), uintptr(icon))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -118,7 +118,7 @@ func destroyIcon(icon windows.Handle) (err error) {
 
 func destroyMenu(menu windows.Handle) (err error) {
 	r1, _, e1 := syscall.SyscallN(procDestroyMenu.Addr(), uintptr(menu))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -126,7 +126,7 @@ func destroyMenu(menu windows.Handle) (err error) {
 
 func destroyWindow(hwnd windows.HWND) (err error) {
 	r1, _, e1 := syscall.SyscallN(procDestroyWindow.Addr(), uintptr(hwnd))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -140,7 +140,7 @@ func dispatchMessage(m *msg) (result uintptr) {
 
 func endMenu() (err error) {
 	r1, _, e1 := syscall.SyscallN(procEndMenu.Addr())
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -148,7 +148,7 @@ func endMenu() (err error) {
 
 func getCursorPos(pt *point) (err error) {
 	r1, _, e1 := syscall.SyscallN(procGetCursorPos.Addr(), uintptr(unsafe.Pointer(pt)))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -175,7 +175,7 @@ func insertMenuItem(menu windows.Handle, item uint32, byPosition bool, info *men
 		_p0 = 1
 	}
 	r1, _, e1 := syscall.SyscallN(procInsertMenuItemW.Addr(), uintptr(menu), uintptr(item), uintptr(_p0), uintptr(unsafe.Pointer(info)))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -183,7 +183,7 @@ func insertMenuItem(menu windows.Handle, item uint32, byPosition bool, info *men
 
 func postMessage(hwnd windows.HWND, message uint32, wParam uintptr, lParam uintptr) (err error) {
 	r1, _, e1 := syscall.SyscallN(procPostMessageW.Addr(), uintptr(hwnd), uintptr(message), uintptr(wParam), uintptr(lParam))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -214,7 +214,7 @@ func registerWindowMessage(name *uint16) (message uint32, err error) {
 
 func setForegroundWindow(hwnd windows.HWND) (ok bool) {
 	r0, _, _ := syscall.SyscallN(procSetForegroundWindow.Addr(), uintptr(hwnd))
-	ok = r0 != 0
+	ok = uint32(r0) != 0
 	return
 }
 
@@ -224,7 +224,7 @@ func setProcessDpiAwarenessContext(context uintptr) (err error) {
 		return
 	}
 	r1, _, e1 := syscall.SyscallN(procSetProcessDpiAwarenessContext.Addr(), uintptr(context))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return
@@ -238,7 +238,7 @@ func trackPopupMenuEx(menu windows.Handle, flags uint32, x int32, y int32, hwnd 
 
 func unregisterClass(className *uint16, instance windows.Handle) (err error) {
 	r1, _, e1 := syscall.SyscallN(procUnregisterClassW.Addr(), uintptr(unsafe.Pointer(className)), uintptr(instance))
-	if r1 == 0 {
+	if uint32(r1) == 0 {
 		err = errnoErr(e1)
 	}
 	return

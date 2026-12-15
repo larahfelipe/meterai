@@ -356,8 +356,10 @@ and the message shown, and treating every remote field as optional.
   pace and a quiet start as a slow one. Nothing is projected in the first tenth
   of a window, or for a window whose length the vendor does not state, and
   nothing but a full window is stated once polling fails.
-- **Icon precision.** The gauge is 24 pixel rows tall, roughly four percentage
-  points each; exact figures are in the menu and the tooltip.
+- **Icon precision.** The gauge is drawn at the size the system shows it, which
+  leaves it 12 pixel rows tall at 100% display scaling on Windows and 24 on a
+  Mac's menu bar, roughly eight and four percentage points per row; exact
+  figures are in the menu and the tooltip.
 - **Dependence on each vendor's official CLI.** Without a prior login, and
   without use keeping the token renewed, there is nothing to read for that
   provider.

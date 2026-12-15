@@ -236,10 +236,13 @@ func nativeTone(t tone) C.int {
 	}
 }
 
+// menuBarIconPixels is tray_darwin.m's iconPoints at 2x, one pixel per Retina pixel.
+const menuBarIconPixels = 32
+
 // setIcon keeps the previous icon on screen when a new one cannot be drawn.
 func (s *statusItem) setIcon(percent float64, level quota.Severity, stale bool) {
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, trayicon.Image(percent, level, stale)); err != nil {
+	if err := png.Encode(&encoded, trayicon.Image(menuBarIconPixels, percent, level, stale)); err != nil {
 		return
 	}
 	icon := encoded.Bytes()

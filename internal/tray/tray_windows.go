@@ -29,7 +29,7 @@ const (
 	windowClassName = AppName + ".NotifyIcon"
 
 	// defaultSmallIconEdge is SM_CXSMICON at 100% scaling.
-	defaultSmallIconEdge = 16
+	defaultSmallIconEdge = trayicon.MinEdge
 )
 
 // running is the state the window procedure drives; Run is called once per
@@ -54,6 +54,10 @@ type shell struct {
 	icon      windows.Handle
 	iconBits  []byte
 	versioned bool
+	// shown and tip are what the last show drew. Every change of state, of a
+	// setting or of a CLI document reaches show, so shown is current between them.
+	shown Subscription
+	tip   string
 
 	menuOpen       bool
 	closeRequested bool
@@ -216,6 +220,8 @@ func wndProc(hwnd windows.HWND, message uint32, wParam, lParam uintptr) uintptr 
 		switch uint32(lParam & 0xFFFF) {
 		case ninSelect, ninKeySelect, wmContextMenu:
 			s.openMenu(point{x: int32(int16(wParam)), y: int32(int16(wParam >> 16))})
+		case wmMouseMove:
+			s.refreshTip()
 		}
 		return 0
 	case wmPollUpdate:
@@ -314,7 +320,8 @@ func (s *shell) show() {
 	data.flags = nifMessage | nifIcon | nifTip | nifShowTip
 	data.callbackMessage = wmTrayCallback
 	data.icon = s.icon
-	copyTip(&data.tip, s.session.presenter.Tooltip(active, now))
+	tip := s.session.presenter.Tooltip(active, now)
+	copyTip(&data.tip, tip)
 
 	// Modify first: the shell can report an add as failed after a timeout yet
 	// carry it out.
@@ -324,9 +331,31 @@ func (s *shell) show() {
 		}
 		s.versioned = false
 	}
+	s.shown, s.tip = active, tip
 	if !s.versioned {
 		data.version = notifyIconV4
 		s.versioned = shellNotifyIcon(nimSetVersion, &data)
+	}
+}
+
+// refreshTip brings the tooltip's ages up to date as the pointer reaches the
+// icon, the one moment they are read, rather than on a timer while nobody
+// looks. It recomposes what show drew rather than asking the providers again,
+// since the pointer moves far more often than anything it shows changes, and
+// tells the shell only when the text moved.
+func (s *shell) refreshTip() {
+	if s.icon == 0 {
+		return
+	}
+	tip := s.session.presenter.Tooltip(s.shown, time.Now())
+	if tip == s.tip {
+		return
+	}
+	data := s.notifyData()
+	data.flags = nifTip | nifShowTip
+	copyTip(&data.tip, tip)
+	if shellNotifyIcon(nimModify, &data) {
+		s.tip = tip
 	}
 }
 
@@ -342,7 +371,7 @@ func (s *shell) notifyData() notifyIconData {
 // setIcon keeps the previous icon on screen when a new one cannot be created.
 // The shell copies the icon it is given, so the old handle can go at once.
 func (s *shell) setIcon(percent float64, level quota.Severity, stale bool) {
-	bits := trayicon.Render(percent, level, stale)
+	bits := trayicon.Render(int(s.iconEdge), percent, level, stale)
 	if len(bits) == 0 || (s.icon != 0 && bytes.Equal(bits, s.iconBits)) {
 		return
 	}

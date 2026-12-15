@@ -474,6 +474,10 @@ because a sentence still reads when cut short. The outlook line (§3.14) leads a
 same rule as a meter line: it is the one line that says what to expect next, so it outranks the
 meters it is drawn from.
 
+Its ages and projections are measured from `now`, so on Windows the text is composed again when
+the pointer reaches the icon (`WM_MOUSEMOVE` on the tray callback) and handed to the shell only if
+it changed. A timer would redraw it every minute for a tooltip nobody is reading.
+
 ### 3.14 A reading is a past observation, and what the menu infers from it says so
 
 A reading is what the vendor said at `Snapshot.ObservedAt`; the menu is read later, and after a

@@ -34,6 +34,7 @@ const (
 	wmClose             = 0x0010
 	wmEndSession        = 0x0016
 	wmContextMenu       = 0x007B
+	wmMouseMove         = 0x0200
 	wmUser              = 0x0400
 	wmApp               = 0x8000
 	wsOverlapped        = 0x00000000

@@ -2,9 +2,11 @@
 // as the resource CreateIconFromResourceEx takes; it never touches the disk.
 //
 // The design constraint that drives every choice here is that Windows displays
-// this at 16x16 device pixels at 100% DPI, and macOS at 16x16 points. Anything thinner than two pixels
-// disappears, and glyphs are unreadable, so the meter is a solid bottom-up fill
-// with a high-contrast border: the exact figures live in the tooltip.
+// this at 16x16 device pixels at 100% DPI, and macOS at 16x16 points. Glyphs are
+// unreadable at that size, so the meter is a solid bottom-up fill with a
+// high-contrast border: the exact figures live in the tooltip. It is drawn at
+// the size it is shown, since scaling 32 pixels to the 20 or 24 Windows asks
+// for at 125% or 150% smears every edge across two pixels.
 package trayicon
 
 import (
@@ -19,16 +21,14 @@ import (
 )
 
 const (
-	// iconEdge is the rendered size in pixels. 32 is the largest size Windows
-	// requests for the notification area at high DPI; it downsamples cleanly
-	// to 16 because every element is an even number of pixels.
-	iconEdge = 32
-	// margin keeps the gauge clear of the icon bounds so adjacent tray icons
-	// stay visually separated.
-	margin = 2
-	// borderWidth is the dark outline that keeps the gauge legible on a light
-	// taskbar. Two pixels survives the 32->16 downsample; one does not.
-	borderWidth = 2
+	// MinEdge is SM_CXSMICON at 100% scaling, the smallest size anything asks
+	// for. MaxEdge is the largest an icon directory entry can describe.
+	MinEdge = 16
+	MaxEdge = 256
+	// designEdge is the grid the proportions are drawn on: per designEdge
+	// pixels, a margin of one keeps adjacent tray icons apart and a border of
+	// one keeps the gauge legible on a light taskbar.
+	designEdge = 16
 )
 
 // Palette entries follow the severity the vendor reported rather than local
@@ -43,29 +43,29 @@ var (
 	colorTransparent = color.NRGBA{}
 )
 
-// Render encodes an icon resource showing percent of an allowance consumed.
-// level selects the fill colour; stale overrides it with a neutral grey to
-// signal that the figure is no longer being confirmed. percent is clamped to
-// [0,100] for display: a vendor reporting overage still renders as full.
+// Render encodes an icon resource edge pixels square showing percent of an
+// allowance consumed. level selects the fill colour; stale overrides it with a
+// neutral grey to signal that the figure is no longer being confirmed. percent
+// is clamped to [0,100] for display: a vendor reporting overage still renders as
+// full. edge is clamped to [MinEdge, MaxEdge].
 //
 // The output is a pure function of its inputs, so identical state produces
 // byte-identical icons and the tray is only updated when something changed.
-func Render(percent float64, level quota.Severity, stale bool) []byte {
-	return encodeIconResource(Image(percent, level, stale))
+func Render(edge int, percent float64, level quota.Severity, stale bool) []byte {
+	return encodeIconResource(Image(edge, percent, level, stale))
 }
 
 // Image is the picture Render encodes, for a platform that takes another format.
-func Image(percent float64, level quota.Severity, stale bool) *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, iconEdge, iconEdge))
+func Image(edge int, percent float64, level quota.Severity, stale bool) *image.NRGBA {
+	edge = min(max(edge, MinEdge), MaxEdge)
+	img := image.NewNRGBA(image.Rect(0, 0, edge, edge))
 	draw.Draw(img, img.Bounds(), &image.Uniform{colorTransparent}, image.Point{}, draw.Src)
 
-	gauge := image.Rect(margin, margin, iconEdge-margin, iconEdge-margin)
+	unit := strokeWidth(edge)
+	gauge := image.Rect(unit, unit, edge-unit, edge-unit)
 	draw.Draw(img, gauge, &image.Uniform{colorBorder}, image.Point{}, draw.Src)
 
-	interior := image.Rect(
-		gauge.Min.X+borderWidth, gauge.Min.Y+borderWidth,
-		gauge.Max.X-borderWidth, gauge.Max.Y-borderWidth,
-	)
+	interior := gauge.Inset(unit)
 	draw.Draw(img, interior, &image.Uniform{colorTrack}, image.Point{}, draw.Src)
 
 	filled := fillHeight(percent, interior.Dy())
@@ -76,6 +76,12 @@ func Image(percent float64, level quota.Severity, stale bool) *image.NRGBA {
 		draw.Draw(img, fill, &image.Uniform{fillColor(level, stale)}, image.Point{}, draw.Src)
 	}
 	return img
+}
+
+// strokeWidth is the margin and the border at edge pixels, rounded to whole
+// pixels so neither straddles two.
+func strokeWidth(edge int) int {
+	return max(1, int(math.Round(float64(edge)/designEdge)))
 }
 
 // fillHeight converts a percentage into pixel rows. Any non-zero usage claims
@@ -114,16 +120,18 @@ const (
 	bitmapInfoHeaderSize = 40
 	bitsPerPixel         = 32
 	bytesPerPixel        = bitsPerPixel / 8
-	// andMaskRowBytes is the 1-bit-per-pixel transparency mask row, padded to a
-	// 4-byte boundary as the format requires. It is written all-zero because
-	// the 32-bit DIB carries its own alpha channel, but Windows still expects
-	// the mask to be present and correctly sized.
-	andMaskRowBytes = ((iconEdge + 31) / 32) * 4
 )
 
+// andMaskRowBytes is the 1-bit-per-pixel transparency mask row, padded to a
+// 4-byte boundary as the format requires. The mask is written all-zero because
+// the 32-bit DIB carries its own alpha channel, but Windows still expects it to
+// be present and correctly sized.
+func andMaskRowBytes(edge int) int { return (edge + 31) / 32 * 4 }
+
 func encodeIconResource(img *image.NRGBA) []byte {
-	xorSize := iconEdge * iconEdge * bytesPerPixel
-	andSize := andMaskRowBytes * iconEdge
+	edge := img.Bounds().Dx()
+	xorSize := edge * edge * bytesPerPixel
+	andSize := andMaskRowBytes(edge) * edge
 
 	buf := bytes.NewBuffer(make([]byte, 0, bitmapInfoHeaderSize+xorSize+andSize))
 	write := func(values ...any) {
@@ -135,14 +143,14 @@ func encodeIconResource(img *image.NRGBA) []byte {
 	}
 
 	// BITMAPINFOHEADER: biHeight is doubled to cover the XOR and AND masks.
-	write(uint32(bitmapInfoHeaderSize), int32(iconEdge), int32(iconEdge*2),
+	write(uint32(bitmapInfoHeaderSize), int32(edge), int32(edge*2),
 		uint16(1), uint16(bitsPerPixel), uint32(0), uint32(xorSize),
 		int32(0), int32(0), uint32(0), uint32(0))
 
 	// XOR mask: bottom-up rows of BGRA, straight (not premultiplied) alpha, as
 	// icons store it.
-	for y := iconEdge - 1; y >= 0; y-- {
-		for x := range iconEdge {
+	for y := edge - 1; y >= 0; y-- {
+		for x := range edge {
 			c := img.NRGBAAt(x, y)
 			buf.Write([]byte{c.B, c.G, c.R, c.A})
 		}

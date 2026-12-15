@@ -34,7 +34,8 @@ credentials each vendor's official CLI already wrote, so there is nothing to log
   out at the current pace, how much of a weekly allowance you can spend per day
   until it resets, or, once a window is full, when it frees up — or that credits
   are carrying on. A reading left behind by a window's reset shows no stale
-  figure.
+  figure, and the icon drops it within a minute of the reset without asking
+  the vendor again.
 - **No login.** It reads the token each vendor's official CLI stored and never
   modifies it.
 - **Finds the credential itself**: under your home folder, or on Windows inside a

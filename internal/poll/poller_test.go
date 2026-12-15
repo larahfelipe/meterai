@@ -505,6 +505,90 @@ func TestPollerCatchesUpAfterTheMachineSleeps(t *testing.T) {
 	}
 }
 
+// checkWake hands the poller one wall-clock check and returns once it has been
+// handled: a second check is only received after the first was answered.
+func (h *harness) checkWake(t *testing.T) {
+	t.Helper()
+	for range 2 {
+		select {
+		case h.wake <- time.Time{}:
+		case <-time.After(2 * time.Second):
+			t.Fatal("poller did not take the wall-clock check")
+		}
+	}
+}
+
+func (h *harness) expectNoState(t *testing.T, why string) {
+	t.Helper()
+	select {
+	case s := <-h.states:
+		t.Fatalf("%s: published %+v", why, s)
+	default:
+	}
+}
+
+func resettingSnapshot(observedAt, reset time.Time) *quota.Snapshot {
+	return &quota.Snapshot{
+		Vendor: "test", ObservedAt: observedAt,
+		Meters: []quota.Meter{
+			&quota.Utilization{MeterID: "test:session", Percent: 100, Reset: reset, IsActive: true},
+			// Reported as already reset when read, so the figure is the new
+			// window's and nothing about it lapses later.
+			&quota.Utilization{MeterID: "test:weekly", Percent: 40, Reset: observedAt.Add(-time.Hour)},
+		},
+	}
+}
+
+func TestPollerAnnouncesAResetBetweenPollsWithoutPolling(t *testing.T) {
+	start := time.Date(2026, 7, 25, 18, 0, 0, 0, time.UTC)
+	provider := &scriptedProvider{script: []result{{snapshot: resettingSnapshot(start, start.Add(150*time.Second))}}}
+	_, h, _ := newHarness(t, provider, DefaultInterval)
+	first, _ := h.nextCycle(t)
+
+	h.advance(time.Minute)
+	h.checkWake(t)
+	h.expectNoState(t, "before any window reset")
+
+	h.advance(90 * time.Second)
+	h.checkWake(t)
+	select {
+	case s := <-h.states:
+		if s.Snapshot != first.Snapshot || !s.UpdatedAt.Equal(first.UpdatedAt) || !s.NextPollAt.Equal(first.NextPollAt) {
+			t.Errorf("announced state = %+v, want the published one unchanged %+v", s, first)
+		}
+	default:
+		t.Fatal("a window that reset before the next poll was not announced")
+	}
+	if got := provider.calls(); got != 1 {
+		t.Errorf("provider calls = %d, want 1: announcing a reset must not poll", got)
+	}
+	select {
+	case d := <-h.delays:
+		t.Errorf("announcing a reset scheduled a poll after %v", d)
+	default:
+	}
+
+	h.advance(time.Minute)
+	h.checkWake(t)
+	h.expectNoState(t, "a reset already announced")
+}
+
+func TestPollerLeavesAResetAfterTheNextPollToThatPoll(t *testing.T) {
+	start := time.Date(2026, 7, 25, 18, 0, 0, 0, time.UTC)
+	provider := &scriptedProvider{script: []result{{snapshot: resettingSnapshot(start, start.Add(DefaultInterval+30*time.Second))}}}
+	_, h, _ := newHarness(t, provider, DefaultInterval)
+	h.nextCycle(t)
+
+	h.advance(DefaultInterval + time.Minute)
+	h.wake <- time.Time{}
+	h.nextCycle(t)
+	if got := provider.calls(); got != 2 {
+		t.Fatalf("provider calls = %d, want the overdue poll", got)
+	}
+	h.checkWake(t)
+	h.expectNoState(t, "a reset the poll after it already published")
+}
+
 // The wall clock can also be set forward; the floor between unscheduled polls
 // is measured on the monotonic clock, which no setting moves.
 func TestOverdueHoldsTheFloorAgainstAClockSetForward(t *testing.T) {

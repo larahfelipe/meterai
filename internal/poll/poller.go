@@ -8,6 +8,7 @@ package poll
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,7 +66,7 @@ func (s State) IsStale() bool { return s.LastError != nil && s.Snapshot != nil }
 // Poller polls one provider. Exactly one goroutine may call Run; State,
 // Refresh and SetInterval are safe to call concurrently from any goroutine.
 //
-// INV: mu guards state, lastPollAt and interval.
+// INV: mu guards state, lastPollAt, announcedAt and interval.
 type Poller struct {
 	provider quota.Provider
 
@@ -73,14 +74,17 @@ type Poller struct {
 	now    func() time.Time
 	after  func(time.Duration) <-chan time.Time
 	ticker func(time.Duration) (ticks <-chan time.Time, stop func())
-	// onUpdate is invoked after every poll, outside the lock. It must not
-	// block: the UI adapter is expected to hand off to its own event loop.
+	// onUpdate is invoked after every poll, and when a window in the published
+	// reading resets, outside the lock. It must not block: the UI adapter is
+	// expected to hand off to its own event loop.
 	onUpdate func(State)
 
 	mu         sync.RWMutex
 	state      State
 	lastPollAt time.Time
-	interval   time.Duration
+	// announcedAt is the wall-clock instant state was last handed to onUpdate.
+	announcedAt time.Time
+	interval    time.Duration
 
 	// refresh has capacity 1 so a burst of manual requests coalesces into one
 	// poll instead of queueing.
@@ -210,7 +214,31 @@ func (p *Poller) wait(ctx context.Context, timer, wake <-chan time.Time) bool {
 			if p.overdue() {
 				return true
 			}
+			p.announceResets()
 		}
+	}
+}
+
+// announceResets publishes the state again, unchanged, once a window in it has
+// reset since it was last published. Nothing about the reading changed, but
+// what it means did: the UI stops showing that window as current at the next
+// wake check rather than at the next poll, which a slow cadence can put an hour
+// away. Snapshot.Lapsed is the rule the UI applies, so the two cannot disagree.
+func (p *Poller) announceResets() {
+	now := p.now().Round(0)
+	p.mu.Lock()
+	snapshot, since := p.state.Snapshot, p.announcedAt
+	reset := snapshot != nil && slices.ContainsFunc(snapshot.Meters, func(m quota.Meter) bool {
+		return snapshot.Lapsed(m, now) && !snapshot.Lapsed(m, since)
+	})
+	if reset {
+		p.announcedAt = now
+	}
+	published := p.state
+	p.mu.Unlock()
+
+	if reset {
+		p.onUpdate(published)
 	}
 }
 
@@ -245,6 +273,7 @@ func (p *Poller) pollOnce(ctx context.Context) time.Duration {
 	}
 	delay := backoff(err, p.state.ConsecutiveFailures, p.interval)
 	p.state.NextPollAt = wall.Add(delay)
+	p.announcedAt = wall
 	published := p.state
 	p.mu.Unlock()
 

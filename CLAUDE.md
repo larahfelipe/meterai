@@ -484,7 +484,9 @@ A reading is what the vendor said at `Snapshot.ObservedAt`; the menu is read lat
 failed poll much later. A window whose reset falls between the two (`Snapshot.Lapsed`) describes an
 allowance that no longer exists: its row keeps its name, says how long ago it reset, and shows `—`
 with no gauge, and neither the icon nor the outlook counts it. Without this, polls failing across a
-session reset leave a red icon and a full gauge on a window that is empty.
+session reset leave a red icon and a full gauge on a window that is empty. The menu is laid out when
+it opens, but the icon is drawn only when told to, so the poller republishes its state, unchanged
+and without fetching, at the first `wakeCheck` after a window in it resets.
 
 `OutlookRow` states one fact per provider, in this order:
 

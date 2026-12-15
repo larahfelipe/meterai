@@ -31,10 +31,18 @@ var (
 type stubCredentials struct {
 	creds *credential.Credentials
 	err   error
+	// rejected, when set, records what Fetch reported the vendor refused.
+	rejected *[]*credential.Credentials
 }
 
 func (s stubCredentials) Token(context.Context) (*credential.Credentials, error) {
 	return s.creds, s.err
+}
+
+func (s stubCredentials) Reject(creds *credential.Credentials) {
+	if s.rejected != nil {
+		*s.rejected = append(*s.rejected, creds)
+	}
 }
 
 func validCredentials() *credential.Credentials {
@@ -329,10 +337,12 @@ func TestFetchClassifiesStatuses(t *testing.T) {
 	}
 	for status, wantKind := range cases {
 		t.Run(http.StatusText(status), func(t *testing.T) {
+			creds := validCredentials()
+			var rejected []*credential.Credentials
 			c := newTestClient(t, testEndpoint(nil), func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Retry-After", "120")
 				w.WriteHeader(status)
-			}, stubCredentials{creds: validCredentials()})
+			}, stubCredentials{creds: creds, rejected: &rejected})
 
 			_, err := c.Fetch(context.Background())
 			var fe *quota.FetchError
@@ -357,6 +367,15 @@ func TestFetchClassifiesStatuses(t *testing.T) {
 			}
 			if fe.RenewHint != wantHint {
 				t.Errorf("RenewHint = %q, want %q", fe.RenewHint, wantHint)
+			}
+			// A refused token is handed back so the next poll reads the file
+			// again; any other failure says nothing about the token.
+			wantRejected := 0
+			if wantKind == quota.Unauthorized {
+				wantRejected = 1
+			}
+			if len(rejected) != wantRejected || (wantRejected == 1 && rejected[0] != creds) {
+				t.Errorf("rejected = %v, want the token sent %d time(s)", rejected, wantRejected)
 			}
 		})
 	}
@@ -405,6 +424,23 @@ func TestFetchReportsADecoderFailureAsProtocol(t *testing.T) {
 	}
 	if fe.Status != http.StatusOK {
 		t.Errorf("Status = %d, want 200: the transport succeeded and the document did not", fe.Status)
+	}
+}
+
+func TestFetchContainsADecoderThatPanics(t *testing.T) {
+	panicking := func(raw []byte, _ string, _ time.Time) (*quota.Snapshot, error) {
+		panic(string(raw))
+	}
+	c := newTestClient(t, testEndpoint(panicking), okHandler(`{"email":"someone@example.com"}`),
+		stubCredentials{creds: validCredentials()})
+
+	snapshot, err := c.Fetch(context.Background())
+	var fe *quota.FetchError
+	if !errors.As(err, &fe) || fe.Kind != quota.Protocol || snapshot != nil {
+		t.Fatalf("Fetch = (%v, %v), want a Protocol failure and no snapshot", snapshot, err)
+	}
+	if strings.Contains(err.Error(), "someone@example.com") {
+		t.Error("the panic's value, which quoted the document, reached the error message")
 	}
 }
 

@@ -8,16 +8,19 @@ import (
 	"time"
 )
 
-// Cache is the CredentialSource the providers consume. It exists to decouple
-// poll cadence from filesystem access: the access token lives for hours, so
-// re-reading the file on every poll would wake a stopped WSL distro every few
-// minutes for no benefit. The file is re-read only when the cached token
-// approaches expiry, or when it was never read at all.
+// Cache is the CredentialSource the providers consume.
 //
-// INV: mu guards current and reading, and Token is their only mutator; the cache
-// is safe for concurrent use by the poller and by a user-triggered manual
-// refresh. resolvedPath is atomic rather than guarded because Source must answer
-// while a reload holds mu — see Source.
+// A file on this host is read on every call: that costs an open and a few
+// hundred bytes, and it is what makes a token the CLI renewed or replaced — a
+// sign-in as somebody else — reach the next poll. A file inside a WSL
+// distribution is held instead, and read again only when its token nears expiry
+// or the vendor rejects it, because opening it can start a stopped distribution
+// and a five-minute cadence would keep it awake.
+//
+// INV: mu guards current, lastExpiry and reading, and Token and Reject are their
+// only mutators; the cache is safe for concurrent use. resolvedPath and
+// generation are atomic rather than guarded because the UI reads them while a
+// reload holds mu — see Source.
 type Cache struct {
 	mu sync.Mutex
 	// current is the last successfully parsed credential set, or nil.
@@ -27,14 +30,20 @@ type Cache struct {
 	// resolvedPath is the path current came from. Re-reading it directly skips
 	// the wsl.exe distro enumeration on the common path.
 	resolvedPath atomic.Pointer[string]
+	// generation counts the reads that brought a different token.
+	generation atomic.Uint64
+	// lastExpiry identifies the token last read. Unlike the token it is no
+	// secret, so it outlives a token that is dropped.
+	lastExpiry time.Time
 
 	configuredPath string
 	rel            RelPath
 	decode         Decoder
 	skewMargin     time.Duration
-	// now and after are injected for deterministic tests.
-	now   func() time.Time
-	after func(time.Duration) <-chan time.Time
+	// now, after and remote are injected for deterministic tests.
+	now    func() time.Time
+	after  func(time.Duration) <-chan time.Time
+	remote func(path string) bool
 }
 
 type reloadResult struct {
@@ -62,18 +71,19 @@ func NewCache(configuredPath string, rel RelPath, decode Decoder, skewMargin tim
 	if skewMargin <= 0 {
 		skewMargin = DefaultSkewMargin
 	}
-	return &Cache{configuredPath: configuredPath, rel: rel, decode: decode, skewMargin: skewMargin, now: time.Now, after: time.After}
+	return &Cache{configuredPath: configuredPath, rel: rel, decode: decode, skewMargin: skewMargin,
+		now: time.Now, after: time.After, remote: isRemoteSource}
 }
 
-// Token returns credentials usable now, re-reading from disk when the cached
-// copy is stale. A stale cache plus an unreadable source is reported as
-// Unreadable with the cached value discarded only if the fresh read succeeded,
-// so a transient WSL outage cannot silently downgrade a usable token.
+// Token returns credentials usable now, reading the file when the cached copy
+// may be out of date. A failed read falls back to a cached token that has not
+// expired, so a transient outage — a stopped distribution, a file caught
+// mid-write — cannot fail a poll the token in hand could serve.
 func (c *Cache) Token(ctx context.Context) (*Credentials, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.current != nil && c.current.IsUsableAt(c.now(), c.skewMargin) {
+	if c.current != nil && c.current.IsUsableAt(c.now(), c.skewMargin) && c.remote(c.current.Source) {
 		return c.current, nil
 	}
 
@@ -96,6 +106,12 @@ func (c *Cache) Token(ctx context.Context) (*Credentials, error) {
 	source := fresh.Source
 	c.resolvedPath.Store(&source)
 
+	// A renewal or a new sign-in always brings a new expiry.
+	if !fresh.ExpiresAt.Equal(c.lastExpiry) {
+		c.lastExpiry = fresh.ExpiresAt
+		c.generation.Add(1)
+	}
+
 	if !fresh.IsUsableAt(c.now(), c.skewMargin) {
 		// Nothing here can authenticate a request, and an access token no call
 		// site may use is exposure held for the life of the process: the previous
@@ -110,6 +126,17 @@ func (c *Cache) Token(ctx context.Context) (*Credentials, error) {
 	}
 	c.current = fresh
 	return fresh, nil
+}
+
+// Reject drops creds if they are still the ones held, so the next Token reads
+// the file again instead of offering the vendor a token it has turned down: the
+// CLI may already have written the replacement.
+func (c *Cache) Reject(creds *Credentials) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current == creds {
+		c.current = nil
+	}
 }
 
 // reloadWithin waits at most readTimeout for reload. One that outlives the wait
@@ -160,6 +187,12 @@ func (c *Cache) Source() string {
 	}
 	return ""
 }
+
+// Generation increases whenever a read brings a different token, which is when
+// the credential may belong to another account: it tells a reader of the
+// account document beside it that its copy may be out of date. It takes no
+// lock, for the reason Source does not.
+func (c *Cache) Generation() uint64 { return c.generation.Load() }
 
 // SourceIsRemote reports whether the resolved credential file is served by
 // another operating system rather than by this one's own filesystem.

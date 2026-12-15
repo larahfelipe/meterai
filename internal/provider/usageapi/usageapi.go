@@ -53,6 +53,8 @@ const (
 // of this package and out of every provider package.
 type CredentialSource interface {
 	Token(ctx context.Context) (*credential.Credentials, error)
+	// Reject reports that the vendor refused creds, so they are not offered again.
+	Reject(creds *credential.Credentials)
 }
 
 // Decoder maps one vendor's usage document onto the neutral model.
@@ -153,8 +155,11 @@ func (c *Client) Fetch(ctx context.Context) (*quota.Snapshot, error) {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		failure := c.fail(classify(resp.StatusCode), resp.StatusCode,
-			errors.New(http.StatusText(resp.StatusCode)))
+		kind := classify(resp.StatusCode)
+		if kind == quota.Unauthorized {
+			c.creds.Reject(creds)
+		}
+		failure := c.fail(kind, resp.StatusCode, errors.New(http.StatusText(resp.StatusCode)))
 		// Recorded whenever the vendor supplied one, whatever the status. Only
 		// poll.backoff's RateLimited branch acts on it (§3.3); the rest of the
 		// time it is what makes a failure legible after the fact.
@@ -171,11 +176,26 @@ func (c *Client) Fetch(ctx context.Context) (*quota.Snapshot, error) {
 			fmt.Errorf("response exceeds %d byte limit", maxResponseBytes))
 	}
 
-	snapshot, err := c.endpoint.Decode(raw, creds.SubscriptionType, c.now().UTC())
+	snapshot, err := c.decode(raw, creds.SubscriptionType)
 	if err != nil {
 		return nil, c.fail(quota.Protocol, resp.StatusCode, err)
 	}
 	return snapshot, nil
+}
+
+// errDecoderPanicked stands in for the panic's value, which may quote the document.
+var errDecoderPanicked = errors.New("the response decoder panicked")
+
+// decode runs the vendor's decoder over a document nobody publishes a schema
+// for. One that panics on a shape it did not anticipate fails this poll as
+// Protocol instead of taking every other provider and the UI down with it.
+func (c *Client) decode(raw []byte, plan string) (snapshot *quota.Snapshot, err error) {
+	defer func() {
+		if recover() != nil {
+			snapshot, err = nil, errDecoderPanicked
+		}
+	}()
+	return c.endpoint.Decode(raw, plan, c.now().UTC())
 }
 
 // fail builds this vendor's FetchError. The renewal hint is attached to

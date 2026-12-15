@@ -143,6 +143,10 @@ func TestParseRetryAfter(t *testing.T) {
 		"90":                            90 * time.Second,
 		" 90 ":                          90 * time.Second,
 		"Sat, 25 Jul 2026 18:02:00 UTC": 2 * time.Minute,
+		"Sat, 25 Jul 2026 18:02:00 GMT": 2 * time.Minute,
+		// The obsolete forms a recipient must still accept.
+		"Saturday, 25-Jul-26 18:03:00 GMT": 3 * time.Minute,
+		"Sat Jul 25 18:04:00 2026":         4 * time.Minute,
 		// A date already in the past means "retry now", not "wait forever".
 		"Sat, 25 Jul 2026 17:00:00 UTC": 0,
 		"nonsense":                      0,

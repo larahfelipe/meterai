@@ -169,5 +169,20 @@ func Load(path string, decode Decoder) (*Credentials, error) {
 		return nil, &Failure{Kind: Malformed, Path: path,
 			Err: fmt.Errorf("file exceeds %d byte limit", maxCredentialBytes)}
 	}
+	return decodeContained(decode, raw, path)
+}
+
+var errDecoderPanicked = errors.New("the credential decoder panicked")
+
+// decodeContained runs a vendor's decoder over a file whose schema that
+// vendor's CLI owns. A panic on a shape nobody anticipated fails that provider
+// as Malformed rather than the process, and its value is not quoted: it may
+// carry the bytes being parsed.
+func decodeContained(decode Decoder, raw []byte, path string) (creds *Credentials, err error) {
+	defer func() {
+		if recover() != nil {
+			creds, err = nil, &Failure{Kind: Malformed, Path: path, Err: errDecoderPanicked}
+		}
+	}()
 	return decode(raw, path)
 }

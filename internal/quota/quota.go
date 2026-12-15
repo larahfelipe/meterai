@@ -252,6 +252,10 @@ func (e *FetchError) Unwrap() error { return e.Err }
 // day is already far past the point where the next poll is a fresh start.
 const maxRetryAfter = 24 * time.Hour
 
+// httpDateLayouts are the three forms RFC 9110 §5.6.7 obliges a recipient to
+// accept: IMF-fixdate, then the obsolete RFC 850 and asctime forms.
+var httpDateLayouts = [...]string{time.RFC1123, time.RFC850, time.ANSIC}
+
 // ParseRetryAfter interprets the Retry-After header, which RFC 9110 allows to
 // be either delay-seconds or an HTTP-date. now is a parameter because the
 // HTTP-date form has to be resolved against a clock. The result is never
@@ -270,9 +274,9 @@ func ParseRetryAfter(header string, now time.Time) time.Duration {
 		}
 		return time.Duration(seconds) * time.Second
 	}
-	if at, err := time.Parse(time.RFC1123, header); err == nil {
-		if d := at.Sub(now); d > 0 {
-			return min(d, maxRetryAfter)
+	for _, layout := range httpDateLayouts {
+		if at, err := time.Parse(layout, header); err == nil {
+			return min(max(at.Sub(now), 0), maxRetryAfter)
 		}
 	}
 	return 0

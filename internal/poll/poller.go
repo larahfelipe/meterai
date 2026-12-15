@@ -32,6 +32,12 @@ const (
 	// ManualRefreshFloor is the minimum spacing between user-triggered polls,
 	// so that a burst of clicks costs the vendor one request.
 	ManualRefreshFloor = 60 * time.Second
+
+	// wakeCheck is how often a wait reads the wall clock. Timers run on the
+	// monotonic clock, which macOS and Linux stop while the machine sleeps, so a
+	// poll that fell due during sleep would otherwise wait out the rest of its
+	// delay again after resume.
+	wakeCheck = time.Minute
 )
 
 // State is the complete observable state of the poller. It is a value type:
@@ -42,6 +48,9 @@ type State struct {
 	// keep showing the last known figures while degraded.
 	Snapshot *quota.Snapshot
 	// UpdatedAt is when Snapshot was observed, not when the last poll ran.
+	// It and NextPollAt are wall-clock instants with no monotonic reading:
+	// measured on a clock that stops during sleep, a reading from before the
+	// night would be shown as minutes old.
 	UpdatedAt  time.Time
 	LastError  error
 	NextPollAt time.Time
@@ -60,9 +69,10 @@ func (s State) IsStale() bool { return s.LastError != nil && s.Snapshot != nil }
 type Poller struct {
 	provider quota.Provider
 
-	// now and after are injected so scheduling is deterministic under test.
-	now   func() time.Time
-	after func(time.Duration) <-chan time.Time
+	// now, after and ticker are injected so scheduling is deterministic under test.
+	now    func() time.Time
+	after  func(time.Duration) <-chan time.Time
+	ticker func(time.Duration) (ticks <-chan time.Time, stop func())
 	// onUpdate is invoked after every poll, outside the lock. It must not
 	// block: the UI adapter is expected to hand off to its own event loop.
 	onUpdate func(State)
@@ -93,9 +103,15 @@ func New(provider quota.Provider, interval time.Duration, onUpdate func(State)) 
 		interval: clampInterval(interval),
 		now:      time.Now,
 		after:    time.After,
+		ticker:   newTicker,
 		onUpdate: onUpdate,
 		refresh:  make(chan struct{}, 1),
 	}
+}
+
+func newTicker(period time.Duration) (<-chan time.Time, func()) {
+	t := time.NewTicker(period)
+	return t.C, t.Stop
 }
 
 // clampInterval enforces the floor for every entry point that sets a cadence.
@@ -171,15 +187,42 @@ func (p *Poller) rateLimitedAt(now time.Time) bool {
 // Run polls until ctx is cancelled. It polls once immediately so the UI has
 // data without waiting a full interval.
 func (p *Poller) Run(ctx context.Context) {
+	wake, stop := p.ticker(wakeCheck)
+	defer stop()
 	for {
-		timer := p.after(p.pollOnce(ctx))
-		select {
-		case <-ctx.Done():
+		if !p.wait(ctx, p.after(p.pollOnce(ctx)), wake) {
 			return
-		case <-timer:
-		case <-p.refresh:
 		}
 	}
+}
+
+// wait blocks until the next poll is due, reporting false once ctx is cancelled.
+func (p *Poller) wait(ctx context.Context, timer, wake <-chan time.Time) bool {
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer:
+			return true
+		case <-p.refresh:
+			return true
+		case <-wake:
+			if p.overdue() {
+				return true
+			}
+		}
+	}
+}
+
+// overdue reports whether the wall clock, which keeps counting while the
+// machine sleeps, is past the scheduled poll. ManualRefreshFloor still applies,
+// measured on the monotonic clock, so a clock set forward cannot bring polls
+// closer together than a click could.
+func (p *Poller) overdue() bool {
+	now := p.now()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return !now.Before(p.state.NextPollAt) && now.Sub(p.lastPollAt) >= ManualRefreshFloor
 }
 
 // pollOnce performs one poll, publishes the resulting state, and returns the
@@ -187,12 +230,13 @@ func (p *Poller) Run(ctx context.Context) {
 func (p *Poller) pollOnce(ctx context.Context) time.Duration {
 	snapshot, err := p.provider.Fetch(ctx)
 	now := p.now()
+	wall := now.Round(0)
 
 	p.mu.Lock()
 	p.lastPollAt = now
 	if err == nil {
 		p.state.Snapshot = snapshot
-		p.state.UpdatedAt = now
+		p.state.UpdatedAt = wall
 		p.state.LastError = nil
 		p.state.ConsecutiveFailures = 0
 	} else {
@@ -200,7 +244,7 @@ func (p *Poller) pollOnce(ctx context.Context) time.Duration {
 		p.state.ConsecutiveFailures++
 	}
 	delay := backoff(err, p.state.ConsecutiveFailures, p.interval)
-	p.state.NextPollAt = now.Add(delay)
+	p.state.NextPollAt = wall.Add(delay)
 	published := p.state
 	p.mu.Unlock()
 

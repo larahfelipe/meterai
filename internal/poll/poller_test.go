@@ -47,6 +47,8 @@ func (s *scriptedProvider) calls() int {
 type harness struct {
 	delays chan time.Duration
 	tick   chan time.Time
+	// wake stands in for the ticker that reads the wall clock during a wait.
+	wake   chan time.Time
 	states chan State
 	clock  time.Time
 	mu     sync.Mutex
@@ -69,6 +71,7 @@ func newHarness(t *testing.T, provider quota.Provider, interval time.Duration) (
 	h := &harness{
 		delays: make(chan time.Duration, 32),
 		tick:   make(chan time.Time),
+		wake:   make(chan time.Time),
 		states: make(chan State, 32),
 		clock:  time.Date(2026, 7, 25, 18, 0, 0, 0, time.UTC),
 	}
@@ -78,6 +81,7 @@ func newHarness(t *testing.T, provider quota.Provider, interval time.Duration) (
 		h.delays <- d
 		return h.tick
 	}
+	p.ticker = func(time.Duration) (<-chan time.Time, func()) { return h.wake, func() {} }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -472,4 +476,61 @@ func TestSetIntervalIsSafeAlongsideARunningPoller(t *testing.T) {
 		h.nextCycle(t)
 	}
 	wg.Wait()
+}
+
+// A suspended machine stops the timer's clock but not the wall clock, so a poll
+// that fell due during sleep runs at the next wall-clock check after resume
+// rather than after the rest of its delay.
+func TestPollerCatchesUpAfterTheMachineSleeps(t *testing.T) {
+	provider := &scriptedProvider{script: []result{{snapshot: okSnapshot(7)}, {snapshot: okSnapshot(9)}}}
+	_, h, _ := newHarness(t, provider, DefaultInterval)
+	h.nextCycle(t)
+
+	h.advance(DefaultInterval - time.Second)
+	h.wake <- time.Time{}
+	// A second check is only received once the first has been answered.
+	h.wake <- time.Time{}
+	if got := provider.calls(); got != 1 {
+		t.Fatalf("provider calls = %d before the poll was due, want 1", got)
+	}
+
+	h.advance(8 * time.Hour)
+	h.wake <- time.Time{}
+	state, delay := h.nextCycle(t)
+	if provider.calls() != 2 || state.Snapshot.Primary().(*quota.Utilization).Percent != 9 {
+		t.Fatalf("an overdue poll did not run on the wall-clock check: calls = %d, state = %+v", provider.calls(), state)
+	}
+	if delay != DefaultInterval {
+		t.Errorf("delay after the catch-up poll = %v, want the configured cadence", delay)
+	}
+}
+
+// The wall clock can also be set forward; the floor between unscheduled polls
+// is measured on the monotonic clock, which no setting moves.
+func TestOverdueHoldsTheFloorAgainstAClockSetForward(t *testing.T) {
+	p := New(&scriptedProvider{script: []result{{snapshot: okSnapshot(1)}}}, DefaultInterval, nil)
+	start := time.Now()
+	p.state.NextPollAt = start.Round(0).Add(-time.Hour)
+
+	p.lastPollAt = start
+	if p.overdue() {
+		t.Error("a poll inside ManualRefreshFloor counted as overdue")
+	}
+	p.lastPollAt = start.Add(-ManualRefreshFloor)
+	if !p.overdue() {
+		t.Error("a poll past its wall-clock time and past the floor did not count as overdue")
+	}
+}
+
+// Ages are read off these instants, and the monotonic clock stops during sleep
+// on macOS: kept, it would make a reading from before the night look recent.
+func TestStateTimesAreWallClockInstants(t *testing.T) {
+	provider := &scriptedProvider{script: []result{{snapshot: okSnapshot(1)}}}
+	p := New(provider, DefaultInterval, nil)
+	p.pollOnce(context.Background())
+
+	state := p.State()
+	if state.UpdatedAt != state.UpdatedAt.Round(0) || state.NextPollAt != state.NextPollAt.Round(0) {
+		t.Errorf("state carries a monotonic reading: UpdatedAt %v, NextPollAt %v", state.UpdatedAt, state.NextPollAt)
+	}
 }

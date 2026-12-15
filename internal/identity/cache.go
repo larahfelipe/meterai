@@ -16,6 +16,9 @@ type PathSource interface {
 	// instead of a few microseconds. Cache never learns what that other system
 	// is; it only reads the price off this call.
 	SourceIsRemote() bool
+	// Generation moves when the file brings a different token, which a new
+	// sign-in does without changing the path.
+	Generation() uint64
 }
 
 // documents is one reading of both CLI documents beside one credential file. It
@@ -23,6 +26,7 @@ type PathSource interface {
 // accessors answer from a single atomic load.
 type documents struct {
 	path        string
+	generation  uint64
 	account     *Account
 	accountErr  error
 	preferences *Preferences
@@ -42,11 +46,12 @@ type documents struct {
 // When a read is due depends on what it costs, because the two documents have
 // different lifetimes and so do the filesystems they sit on:
 //
-//   - The account is read once per credential path, whatever the price. It
-//     changes only on re-authentication, and the state document holds the CLI's
-//     cache of remote feature flags besides. An explicit Invalidate reads it
-//     again regardless: signing out and back in as somebody else rewrites that
-//     document in place, leaving the path it was reached through unchanged.
+//   - The account is read once per credential token, whatever the price. It
+//     changes only on re-authentication, which always brings a new token, and
+//     the state document holds the CLI's cache of remote feature flags besides.
+//     Signing in as somebody else rewrites that document in place, leaving the
+//     path unchanged, so the path alone would never notice. An explicit
+//     Invalidate reads it again regardless.
 //   - The preferences are re-read on every call from a local source, where the
 //     price is an open — the behaviour before any of this was cached. From a
 //     remote source they are read once and then only when the user asks, because
@@ -148,13 +153,15 @@ func (c *Cache) inUse() *documents {
 	if path == "" {
 		return nil
 	}
+	generation := c.credentials.Generation()
 	published := c.published.Load()
 	describesSource := published != nil && published.path == path
+	sameToken := describesSource && published.generation == generation
 	remote := c.credentials.SourceIsRemote()
 
 	c.mu.Lock()
 	forced := c.forced
-	due := (!describesSource || forced || !remote) && !c.reading
+	due := (!sameToken || forced || !remote) && !c.reading
 	if due {
 		c.reading, c.forced = true, false
 	}
@@ -163,7 +170,7 @@ func (c *Cache) inUse() *documents {
 	// Scheduled outside the lock: read takes the same one, and a runner that
 	// executes inline would otherwise deadlock against it.
 	if due {
-		c.run(func() { c.read(path, forced) })
+		c.run(func() { c.read(path, generation, forced) })
 	}
 
 	if describesSource {
@@ -178,13 +185,13 @@ func (c *Cache) inUse() *documents {
 // process exiting mid-read loses only a value that would have been replaced. The
 // single-flight guard makes this the only writer of published, so the reading it
 // compares against cannot change underneath it.
-func (c *Cache) read(path string, forced bool) {
+func (c *Cache) read(path string, generation uint64, forced bool) {
 	previous := c.published.Load()
-	fresh := &documents{path: path}
+	fresh := &documents{path: path, generation: generation}
 
 	// The account is carried forward unless the user asked for it: it is the
 	// expensive document, and nothing short of a re-authentication changes it.
-	if !forced && previous != nil && previous.path == path {
+	if !forced && previous != nil && previous.path == path && previous.generation == generation {
 		fresh.account, fresh.accountErr = previous.account, previous.accountErr
 	} else if statePath, err := StatePathFor(path); err != nil {
 		fresh.accountErr = err
@@ -198,10 +205,10 @@ func (c *Cache) read(path string, forced bool) {
 		fresh.preferences, fresh.prefsErr = LoadPreferences(settingsPath)
 	}
 
+	// Published even when it draws the same rows, so the generation it was
+	// read for is recorded and the read is not scheduled again.
 	changed := !fresh.equals(previous)
-	if changed {
-		c.published.Store(fresh)
-	}
+	c.published.Store(fresh)
 
 	c.mu.Lock()
 	c.reading = false
@@ -212,7 +219,8 @@ func (c *Cache) read(path string, forced bool) {
 	}
 }
 
-// equals reports whether two readings would draw the same rows.
+// equals reports whether two readings would draw the same rows, which the
+// generation they were read for does not affect.
 //
 // Errors are compared by message rather than by identity, and that is what makes
 // the announcement terminate: every failed read mints a new error value, so

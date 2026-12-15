@@ -219,6 +219,14 @@ provider actually uses — naming a refresh or ID token in that struct would mat
 secret in this process for no purpose. Never put a secret on a command line, never retain one past
 its use.
 
+Reading it is a different matter, and is priced like §4's documents. A file on this host is read
+on every `Token`, which is what makes a renewal or a new sign-in reach the next poll; a file inside
+a WSL distribution is held until its token nears expiry, because opening it can start the
+distribution. Either way a token the vendor answers with 401 or 403 is handed back through
+`CredentialSource.Reject`, and the next poll reads the file before it sends anything: the CLI may
+already have written the replacement, and offering a refused token until it expires only repeats
+the refusal.
+
 `internal/credential` names no vendor's CLI, not even in an error string: it serves every vendor,
 and the command that renews a given credential travels to the user through
 `quota.FetchError.RenewHint`, which the provider sets. An expiry message naming `claude` would tell
@@ -433,7 +441,18 @@ used shows (`minBarFill`), and 100 or more is full.
   documents change, and that redraw is what asks for them again. Announcing every read — which
   comparing errors by identity would do, since each failed read mints a new value — would make the
   UI schedule the read that notified it, forever.
-- **Time is injected, never called:** `Poller.now`/`Poller.after`, `credential.Cache.now`/`after`, `usageapi.Client.now`
+- **A wait is measured on two clocks.** Go's timers run on the monotonic clock, which macOS and
+  Linux stop while the machine sleeps, so a five-minute wait begun before a night's sleep would end
+  five minutes after waking. `Poller.wait` also checks the wall clock every `wakeCheck` and polls
+  once it is past `NextPollAt`, still held to `ManualRefreshFloor` on the monotonic clock so a clock
+  set forward cannot bring polls closer than a click could. For the same reason `State.UpdatedAt`
+  and `NextPollAt` carry no monotonic reading: an age computed from one would leave out the sleep.
+- **A decoder's panic fails its own provider.** Both decoders a vendor supplies parse a document
+  nobody publishes a schema for, so `usageapi.Client` recovers a response decoder's panic into
+  `Protocol` and `credential.Load` a credential decoder's into `Malformed`: a shape nobody
+  anticipated must not take every other provider and the UI down with it. Neither quotes the
+  panic's value, which may carry the bytes being parsed.
+- **Time is injected, never called:** `Poller.now`/`after`/`ticker`, `credential.Cache.now`/`after`, `usageapi.Client.now`
   — which is also what reaches each vendor's decoder as `observedAt`, so no decoder calls the clock
   either — and explicit `now` parameters throughout `internal/tray`. Keep new code in this shape or
   its tests become clock-dependent.
@@ -515,8 +534,11 @@ is served by another operating system. `identity` never learns what that system 
 price off that one call, and the knowledge of what a `\\wsl.localhost` path is stays in
 `internal/credential`, which owns it.
 
-- `.claude.json` (the account) at most once per credential path, whatever the price, since it
+- `.claude.json` (the account) at most once per credential token, whatever the price, since it
   changes only on re-authentication and the CLI caches remote feature flags in the same file.
+  `credential.Cache.Generation()` is what says the token changed: a sign-in as somebody else
+  rewrites both files in place, so the path alone would go on naming the previous account over the
+  new one's usage. A re-read that draws the same rows is recorded but not announced.
 - `.claude/settings.json` (the configured model and effort) on every call **from a local source**,
   where the price is an open and a model changed in the CLI should reach the menu on the next poll.
 - From a **remote** source, neither is re-read on a cadence. Opening a path under a WSL distribution
@@ -526,9 +548,9 @@ price off that one call, and the knowledge of what a `\\wsl.localhost` path is s
 
 `Cache.Invalidate()` is what re-reads a remote source, and it is reached from the Refresh command and
 from nowhere else: the click turns a possible virtual-machine boot from a cost the app imposes into
-one the user asked for. It re-reads **both** documents, the account included — signing out and back
-in as somebody else rewrites that document in place, leaving the path unchanged, so the per-path rule
-above would otherwise never notice. The rule lives in `tray.refreshProviders` rather than beside the
+one the user asked for. It re-reads **both** documents, the account included, because from a remote
+source the token itself is held between reads (§3.2) and a sign-in there is seen only once something
+reads the credential again. The rule lives in `tray.refreshProviders` rather than beside the
 widgets, so the one behaviour behind that click is testable on any host, and it invalidates only the
 providers that accepted the poll: re-reading for a poll that will not happen pays the boot for
 nothing.

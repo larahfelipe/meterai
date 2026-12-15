@@ -61,6 +61,13 @@ here would invalidate the copy its CLI holds and log you out of it. When a
 token expires, the app degrades and says that running that vendor's own CLI
 command once (`claude`, `codex login`) will renew it.
 
+A credential file on the same computer is read again at every poll, so a token
+the CLI renews — or replaces, when you sign in as somebody else — is the one
+used from the next poll on, and the account shown beside the figures follows it.
+A token the vendor turns down is never sent twice without the file being read
+again first. After the computer wakes from sleep, the poll that was due while
+it slept runs within about a minute.
+
 Two practical consequences: each provider's official CLI must have been used at
 least once, and it has to keep being used often enough for its token to stay
 valid.
@@ -359,7 +366,9 @@ and the message shown, and treating every remote field as optional.
   one pinned in `credentialPath`. After a reboot, such a provider shows its
   credential as expired until the distribution is started, for example by
   opening its terminal; the next poll, or _Refresh now_, then reads it. A token
-  already read keeps being used until it expires.
+  already read keeps being used until it nears expiry or the vendor turns it
+  down, since re-reading it on every poll would mean opening a file in another
+  operating system every few minutes.
 - **OpenAI shows no account details.** Codex's CLI keeps no local account-profile
   document comparable to Claude's `.claude.json`; the closest equivalent is a
   claim inside the `id_token` JWT in `auth.json`, and decoding a bearer-adjacent

@@ -12,9 +12,10 @@ import (
 // stubCredentials is a PathSource whose answers the test controls, standing in
 // for credential.Cache without depending on it.
 type stubCredentials struct {
-	mu     sync.Mutex
-	path   string
-	remote bool
+	mu         sync.Mutex
+	path       string
+	remote     bool
+	generation uint64
 }
 
 func (s *stubCredentials) Source() string {
@@ -27,6 +28,19 @@ func (s *stubCredentials) SourceIsRemote() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.remote
+}
+
+func (s *stubCredentials) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
+// signIn stands in for the CLI writing a different token to the same path.
+func (s *stubCredentials) signIn() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.generation++
 }
 
 func (s *stubCredentials) set(path string) {
@@ -154,6 +168,47 @@ func TestCacheDoesNotRereadTheAccountForTheSameCredential(t *testing.T) {
 	}
 	if second != first {
 		t.Errorf("Account() re-read the document: %+v then %+v", first, second)
+	}
+}
+
+// Signing in as somebody else rewrites both documents in place, and the only
+// sign of it at the path is a different token. Without following it the menu
+// would name the previous account over the new one's usage.
+func TestCacheRereadsTheAccountWhenTheTokenChanges(t *testing.T) {
+	credentials := &stubCredentials{}
+	credentialPath := homeWithAccount(t, observedDocument)
+	credentials.set(credentialPath)
+	credentials.setRemote(true)
+	var announcements int
+	cache := NewCache(credentials, func() { announcements++ })
+	cache.run = func(read func()) { read() }
+
+	if _, err := settled(cache.Account); err != nil {
+		t.Fatalf("Account(): %v", err)
+	}
+	statePath := filepath.Join(filepath.Dir(filepath.Dir(credentialPath)), stateFileName)
+	if err := os.WriteFile(statePath, []byte(`{"oauthAccount":{"emailAddress":"other@example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentials.signIn()
+
+	account, err := settled(cache.Account)
+	if err != nil {
+		t.Fatalf("Account() after a new sign-in: %v", err)
+	}
+	if account.Email != "other@example.com" {
+		t.Errorf("Email = %q, want the account the new token belongs to", account.Email)
+	}
+
+	// A renewal of the same account brings a new token and the same document:
+	// it is read once and, drawing the same rows, announced not at all.
+	before := announcements
+	credentials.signIn()
+	for range 3 {
+		cache.Account()
+	}
+	if announcements != before {
+		t.Errorf("a re-read that changed nothing announced itself %d times", announcements-before)
 	}
 }
 

@@ -188,3 +188,23 @@ func TestLoadPropagatesDecodeFailure(t *testing.T) {
 		t.Fatalf("Load = %v, want the decoder's Malformed failure surfaced verbatim", err)
 	}
 }
+
+// A decoder that panics fails its own provider, and nothing it held reaches the
+// message.
+func TestLoadContainsADecoderThatPanics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), testRel.File)
+	if err := os.WriteFile(path, testDocument("TOKEN-SECRET", 1785022579691), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	panicking := func(raw []byte, _ string) (*Credentials, error) {
+		panic(string(raw))
+	}
+	creds, err := Load(path, panicking)
+	var f *Failure
+	if !errors.As(err, &f) || f.Kind != Malformed || creds != nil {
+		t.Fatalf("Load = (%v, %v), want a Malformed failure and no credentials", creds, err)
+	}
+	if strings.Contains(err.Error(), "TOKEN-SECRET") {
+		t.Error("the panic's value reached the error message")
+	}
+}

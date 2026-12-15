@@ -43,7 +43,9 @@ func TestNewCacheDefaultsAnInvalidSkewMargin(t *testing.T) {
 	}
 }
 
-func TestCacheReadsOnceWhileTokenIsFresh(t *testing.T) {
+// A file on this host is read on every call, so a token the CLI renewed or
+// replaced is used at the next poll rather than after the old one expires.
+func TestCacheFollowsALocalFileTheCLIRewrites(t *testing.T) {
 	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
 	c, path, _ := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
 
@@ -58,17 +60,117 @@ func TestCacheReadsOnceWhileTokenIsFresh(t *testing.T) {
 		t.Errorf("Source = %q, want %q", c.Source(), path)
 	}
 
-	// Rewrite the file. A fresh cached token must NOT trigger a re-read: that
-	// is the property that keeps a stopped WSL distro asleep between polls.
-	if err := os.WriteFile(path, documentExpiringAt(expiry, "TOKEN-B"), 0o600); err != nil {
+	if err := os.WriteFile(path, documentExpiringAt(expiry.Add(time.Hour), "TOKEN-B"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	second, err := c.Token(context.Background())
 	if err != nil {
 		t.Fatalf("second Token: %v", err)
 	}
-	if second.AccessToken.Reveal() != "TOKEN-A" {
-		t.Errorf("cache re-read the file while the token was still fresh")
+	if second.AccessToken.Reveal() != "TOKEN-B" {
+		t.Errorf("cache kept a token the CLI had already replaced on disk")
+	}
+}
+
+// A file inside WSL is not opened while the token in hand is fresh: that is
+// the property that keeps a stopped distribution asleep between polls.
+func TestCacheHoldsARemoteTokenWhileItIsFresh(t *testing.T) {
+	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
+	c, path, clock := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
+	c.remote = func(string) bool { return true }
+
+	if _, err := c.Token(context.Background()); err != nil {
+		t.Fatalf("first Token: %v", err)
+	}
+	if err := os.WriteFile(path, documentExpiringAt(expiry.Add(time.Hour), "TOKEN-B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatalf("second Token: %v", err)
+	}
+	if held.AccessToken.Reveal() != "TOKEN-A" {
+		t.Errorf("cache re-read a remote file while the token was still fresh")
+	}
+
+	*clock = expiry.Add(-time.Minute)
+	renewed, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token near expiry: %v", err)
+	}
+	if renewed.AccessToken.Reveal() != "TOKEN-B" {
+		t.Errorf("cache did not re-read a remote file once the token neared expiry")
+	}
+}
+
+// A token the vendor turned down is not offered again: the next call reads the
+// file, where the CLI may already have written its replacement.
+func TestCacheReadsAgainAfterTheVendorRejectsTheToken(t *testing.T) {
+	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
+	c, path, _ := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
+	c.remote = func(string) bool { return true }
+
+	rejected, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatalf("first Token: %v", err)
+	}
+	if err := os.WriteFile(path, documentExpiringAt(expiry.Add(time.Hour), "TOKEN-B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.Reject(rejected)
+
+	got, err := c.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token after a rejection: %v", err)
+	}
+	if got.AccessToken.Reveal() != "TOKEN-B" {
+		t.Errorf("cache offered the rejected token again")
+	}
+
+	// A rejection of a token already replaced leaves the replacement alone.
+	c.Reject(rejected)
+	if c.current != got {
+		t.Error("rejecting a superseded token dropped the current one")
+	}
+}
+
+// The generation moves only when a read brings a different token, which is
+// what the account document beside it is re-read on.
+func TestGenerationCountsTokenChangesOnly(t *testing.T) {
+	expiry := time.Date(2026, 7, 25, 23, 0, 0, 0, time.UTC)
+	c, path, clock := newCacheOnFile(t, documentExpiringAt(expiry, "TOKEN-A"))
+	if c.Generation() != 0 {
+		t.Fatalf("Generation = %d before any read", c.Generation())
+	}
+
+	for range 3 {
+		if _, err := c.Token(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := c.Generation(); got != 1 {
+		t.Errorf("Generation = %d after re-reading one unchanged token, want 1", got)
+	}
+
+	if err := os.WriteFile(path, documentExpiringAt(expiry.Add(time.Hour), "TOKEN-B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Token(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Generation(); got != 2 {
+		t.Errorf("Generation = %d after the token changed, want 2", got)
+	}
+
+	// An expired token is dropped, but reading it back again is no change.
+	*clock = expiry.Add(2 * time.Hour)
+	for range 2 {
+		if _, err := c.Token(context.Background()); err == nil {
+			t.Fatal("an expired token must be reported")
+		}
+	}
+	if got := c.Generation(); got != 2 {
+		t.Errorf("Generation = %d after re-reading an expired token, want 2", got)
 	}
 }
 

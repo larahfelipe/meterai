@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -153,6 +154,10 @@ func TestNoCatalogueTextIsReinterpretedByTheShell(t *testing.T) {
 		for id, label := range catalog.meterLabels {
 			texts[string(id)] = label
 		}
+		for day, name := range catalog.weekdays {
+			texts[time.Weekday(day).String()] = name
+		}
+		texts["clock"] = catalog.Clock(time.Date(2026, 7, 25, 14, 0, 0, 0, time.UTC))
 		for name, text := range texts {
 			if r := shellInterpretedRune(text); r != utf8.RuneError {
 				t.Errorf("catalogue %q entry %s carries %U: %q", lang, name, r, text)
@@ -307,5 +312,41 @@ func TestNativeNameOffersEveryLanguageInItsOwnWords(t *testing.T) {
 	// An unknown tag stays recognizable rather than rendering blank.
 	if got := Lang("de-DE").NativeName(); got != "de-DE" {
 		t.Errorf("NativeName() for an unlisted tag = %q, want the tag", got)
+	}
+}
+
+func TestEveryCatalogueNamesEveryWeekday(t *testing.T) {
+	for lang, catalog := range catalogs {
+		seen := make(map[string]time.Weekday, len(catalog.weekdays))
+		for day := time.Sunday; day <= time.Saturday; day++ {
+			name := catalog.Weekday(day)
+			if strings.TrimSpace(name) == "" || name != strings.TrimSpace(name) {
+				t.Errorf("catalogue %q names %s %q", lang, day, name)
+			}
+			if other, ok := seen[name]; ok {
+				t.Errorf("catalogue %q names both %s and %s %q", lang, other, day, name)
+			}
+			seen[name] = day
+		}
+	}
+}
+
+func TestWeekdayFallsBackOutsideTheWeek(t *testing.T) {
+	if got := For(LangPtBR).Weekday(time.Weekday(9)); got != time.Weekday(9).String() {
+		t.Errorf("Weekday(9) = %q, want Go's own rendering rather than a panic or a blank", got)
+	}
+}
+
+func TestClockRendersTheLocalTimeOfDay(t *testing.T) {
+	afternoon := time.Date(2026, 7, 25, 14, 5, 0, 0, time.UTC)
+	for lang, want := range map[Lang]string{LangEnUS: "2:05 PM", LangPtBR: "14:05"} {
+		if got := For(lang).Clock(afternoon); got != want {
+			t.Errorf("%s: Clock = %q, want %q", lang, got, want)
+		}
+	}
+	// The instant is rendered in its own location: the caller decides which.
+	elsewhere := afternoon.In(time.FixedZone("UTC-3", -3*60*60))
+	if got := For(LangPtBR).Clock(elsewhere); got != "11:05" {
+		t.Errorf("Clock in UTC-3 = %q, want %q", got, "11:05")
 	}
 }

@@ -27,9 +27,10 @@ type rateLimit struct {
 }
 
 type window struct {
-	UsedPercent       float64 `json:"used_percent"`
-	ResetAt           *int64  `json:"reset_at"`
-	ResetAfterSeconds *int64  `json:"reset_after_seconds"`
+	UsedPercent        float64 `json:"used_percent"`
+	LimitWindowSeconds *int64  `json:"limit_window_seconds"`
+	ResetAt            *int64  `json:"reset_at"`
+	ResetAfterSeconds  *int64  `json:"reset_after_seconds"`
 }
 
 // credits deliberately does not declare approx_local_messages/
@@ -83,6 +84,7 @@ func decode(raw []byte, _ string, observedAt time.Time) (*quota.Snapshot, error)
 	if balance := creditsBalance(doc.Credits); balance != nil {
 		snapshot.Meters = append(snapshot.Meters, balance)
 	}
+	snapshot.OverageAvailable = creditsHaveRoom(doc.Credits)
 
 	if len(snapshot.Meters) == 0 {
 		return nil, errors.New("usage document carried no recognizable meter; the endpoint schema likely changed")
@@ -118,7 +120,22 @@ func windowMeter(kind string, w *window, isActive bool, now time.Time) *quota.Ut
 		Reset:    windowReset(w, now),
 		Level:    quota.SeverityNormal,
 		IsActive: isActive,
+		Window:   windowLength(w),
 	}
+}
+
+// windowLength reads the window's stated length, under the same bound as a
+// relative reset and for the same reason: a value past it is a corrupt number,
+// and one large enough overflows time.Duration into a negative length.
+func windowLength(w *window) time.Duration {
+	if w.LimitWindowSeconds == nil {
+		return 0
+	}
+	seconds := *w.LimitWindowSeconds
+	if seconds <= 0 || seconds > int64(maxRelativeReset/time.Second) {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // maxRelativeReset bounds the relative reset the endpoint may state. The
@@ -174,6 +191,20 @@ func creditsBalance(c *credits) *quota.Balance {
 		Used:    amount,
 		Level:   quota.SeverityNormal,
 	}
+}
+
+// creditsHaveRoom reports whether credits keep the account served once a plan
+// window is full: unlimited, or a balance above zero. An unparseable balance is
+// not assumed to have room.
+func creditsHaveRoom(c *credits) bool {
+	if c == nil || !c.HasCredits {
+		return false
+	}
+	if c.Unlimited {
+		return true
+	}
+	amount, ok := parseDollarString(c.Balance)
+	return ok && amount.AmountMinor > 0
 }
 
 const (

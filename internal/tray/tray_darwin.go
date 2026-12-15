@@ -152,8 +152,9 @@ func nativeKind(kind itemKind) C.int {
 
 func (s *statusItem) show() {
 	active := s.session.subscriptions().Active()
-	s.setIcon(s.session.presenter.IconState(active))
-	tip := s.session.presenter.Tooltip(active, time.Now())
+	now := time.Now()
+	s.setIcon(s.session.presenter.IconState(active, now))
+	tip := s.session.presenter.Tooltip(active, now)
 	C.mtSetTooltip(cText(tip), C.long(len(tip)))
 }
 

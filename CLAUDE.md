@@ -155,8 +155,8 @@ Vendor-specific knowledge stops inside `internal/provider/<vendor>/`. Never name
 
 ### 2.3 Pure code and platform glue
 
-`internal/tray/format.go`, `bar.go`, `settings.go`, `menu.go`, `session.go` and `internal/trayicon`
-are pure and fully tested on any host. `_windows.go`, `_darwin.go`/`.m` and `_other.go`/`_unix.go`
+`internal/tray/format.go`, `outlook.go`, `bar.go`, `settings.go`, `menu.go`, `session.go` and
+`internal/trayicon` are pure and fully tested on any host. `_windows.go`, `_darwin.go`/`.m` and `_other.go`/`_unix.go`
 files are glue: they
 draw what the pure side laid out, hand back the action chosen, and are not testable here. Every
 decision that produces visible text or pixels, and every decision about what a click does, belongs
@@ -289,18 +289,19 @@ Separators split the first level into what the app is, what it is currently read
 that reading is, and where to go next:
 
 ```
-meterAI                              v0.1.0     ← the app, fixed, never hidden
-───────────────────────────────────────────────
-Anthropic                        Claude Pro     ← the active provider
-Opus • High Effort                              ← what its CLI is configured to use
-Session (5h) · resets in 2h54   23%  ▄▄▁▁▁▁▁▁▁▁
-Weekly (7d) · resets in 1d01h   74%  ▄▄▄▄▄▄▄▁▁▁
-───────────────────────────────────────────────
+meterAI                                     v0.1.0  ← the app, fixed, never hidden
+──────────────────────────────────────────────────
+Anthropic                               Claude Pro  ← the active provider
+Opus • High Effort                                  ← what its CLI is configured to use
+Session (5h) · resets in 2h54      23%  ▄▄▁▁▁▁▁▁▁▁
+Weekly (7d) · resets Sun 7:44 PM   74%  ▄▄▄▄▄▄▄▁▁▁
+Weekly (7d) budget            ~24% a day until Sun  ← where usage is heading (§3.14)
+──────────────────────────────────────────────────
 Updated 1m ago · next in 3m
 Refresh now
-───────────────────────────────────────────────
-Providers                                     ▸ ← one entry per configured provider
-Settings                                      ▸
+──────────────────────────────────────────────────
+Providers                                        ▸  ← one entry per configured provider
+Settings                                         ▸
 Quit
 ```
 
@@ -325,7 +326,7 @@ cannot say it at all. The tooltip catalogue keys do not exist for that reason.
 
 **Every provider's own entry carries its own copy of the operational rows, not only the active
 provider's.** `providerList` gives each provider the rows `ProviderRow`/`PreferencesRow`/`MeterRows`/
-`StatusText` produce for the active provider at the first level, from that provider's own
+`OutlookRow`/`StatusText` produce for the active provider at the first level, from that provider's own
 `Subscription`, followed by its `AccountRows`. This is what keeps a provider that never holds the
 first level (every provider past the first, permanently — `Subscriptions.Active` never changes which
 one that is) from being monitored with nothing to show for it: with two vendors configured, the
@@ -447,7 +448,36 @@ are dropped.
 `joinWithinBudget` includes a meter line whole or not at all. A meter line cut mid-way loses the
 figure at the end of it and reads exactly like a meter that reported none, which is the one
 misreading this text must not produce. The trailing status line is prose and is elided instead,
-because a sentence still reads when cut short.
+because a sentence still reads when cut short. The outlook line (§3.14) leads and is held to the
+same rule as a meter line: it is the one line that says what to expect next, so it outranks the
+meters it is drawn from.
+
+### 3.14 A reading is a past observation, and what the menu infers from it says so
+
+A reading is what the vendor said at `Snapshot.ObservedAt`; the menu is read later, and after a
+failed poll much later. A window whose reset falls between the two (`Snapshot.Lapsed`) describes an
+allowance that no longer exists: its row keeps its name, says how long ago it reset, and shows `—`
+with no gauge, and neither the icon nor the outlook counts it. Without this, polls failing across a
+session reset leave a red icon and a full gauge on a window that is empty.
+
+`OutlookRow` states one fact per provider, in this order:
+
+1. **A full window** — the one that frees up last, since work resumes only when it does — with when
+   it frees up, or `using credits` when `Snapshot.OverageAvailable` says work carries on past it.
+2. **A window that runs out before it resets**, at the average rate since it opened
+   (`Utilization.RunsOutAt`). The projection is anchored at `ObservedAt`, never at `now`, so an old
+   reading cannot stretch the rate; it needs `Utilization.Window`, and is withheld for the first
+   tenth of the window, where one burst would read as a rate.
+3. **The daily budget** of the fullest window at least a day from its reset.
+
+On a failed poll only the first survives. A full window stays full until its reset whatever happened
+since; a rate and a remainder are read off a figure that may have moved.
+
+A reset at least a day away is stated as a weekday and time rather than a countdown, up to six
+calendar days ahead — on the seventh the weekday is today's again and no longer says which one.
+`nearDay` counts on the local calendar rather than in 24-hour steps, so a daylight-saving change
+cannot carry a reset onto today's weekday. Weekday names and the clock layout come from the
+catalogue (`Catalog.Weekday`, `Catalog.Clock`): Go's are English only.
 
 ---
 
@@ -537,6 +567,12 @@ The contract:
   string `cfg.Providers` is keyed by.
 - Meter order within the snapshot is significant (§3.7): build it positionally, never from anything
   with its own iteration order.
+- `Utilization.Window` is the length of the rolling window, set only where the vendor states it
+  (OpenAI's `limit_window_seconds`, bounded like a reset) or the window's identity fixes it
+  (Anthropic's `group`). Leave it zero rather than guess: a window of unknown length gets no pace and
+  no budget, which is the right way to fail. `Snapshot.OverageAvailable` is set only when the vendor
+  reports room to carry on past a full window; claiming it falsely hides the row that says work has
+  stopped.
 - A `Decoder` receives the bytes, the plan label off the credential file, and the injected clock —
   never the credentials. A parser for an undocumented remote document has no business holding a
   bearer token.

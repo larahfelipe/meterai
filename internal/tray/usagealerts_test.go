@@ -448,7 +448,7 @@ func TestAThresholdChangeReclassifiesTheCurrentReadingImmediately(t *testing.T) 
 		{50, 60, quota.SeverityCritical},
 	} {
 		presenter := NewPresenter(configWith(t, tc.warn, tc.critical))
-		percent, level, _ := presenter.IconState(sub)
+		percent, level, _ := presenter.IconState(sub, now)
 		if percent != 80 {
 			t.Errorf("the reading itself moved with the thresholds: %v", percent)
 		}
@@ -468,7 +468,7 @@ func TestConfiguredThresholdsNeverOverruleTheVendorDownward(t *testing.T) {
 		},
 	}}})
 	// A pair that would call 10% normal, against a vendor that called it critical.
-	_, level, _ := NewPresenter(configWith(t, 95, 100)).IconState(sub)
+	_, level, _ := NewPresenter(configWith(t, 95, 100)).IconState(sub, now)
 	if level != quota.SeverityCritical {
 		t.Errorf("IconState = %v, want the vendor's own critical", level)
 	}
@@ -518,11 +518,11 @@ func TestAThresholdChosenInTheMenuSurvivesARestart(t *testing.T) {
 	sub := metering(poll.State{Snapshot: &quota.Snapshot{Meters: []quota.Meter{
 		&quota.Utilization{MeterID: "anthropic:session", Percent: 65, Level: quota.SeverityNormal, IsActive: true},
 	}}})
-	if _, level, _ := NewPresenter(config.Default()).IconState(sub); level != quota.SeverityNormal {
+	if _, level, _ := NewPresenter(config.Default()).IconState(sub, now); level != quota.SeverityNormal {
 		t.Fatalf("65%% under the defaults = %v, want normal", level)
 	}
 	for name, cfg := range map[string]config.Config{"before the restart": loaded, "after it": restarted} {
-		if _, level, _ := NewPresenter(cfg).IconState(sub); level != quota.SeverityWarning {
+		if _, level, _ := NewPresenter(cfg).IconState(sub, now); level != quota.SeverityWarning {
 			t.Errorf("%s: 65%% = %v, want the warning the user configured", name, level)
 		}
 	}

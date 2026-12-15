@@ -126,6 +126,81 @@ func TestDecodeEmitsBalanceWhenSpendEnabled(t *testing.T) {
 	}
 }
 
+// The window length comes from the group, so a kind this release has never seen
+// still gets a pace projection, and an unknown group gets none rather than a guess.
+func TestDecodeReadsTheWindowLengthFromTheGroup(t *testing.T) {
+	const doc = `{"limits":[
+	  {"kind":"session","group":"session","percent":10},
+	  {"kind":"weekly_future_thing","group":"weekly","percent":20},
+	  {"kind":"monthly_thing","group":"monthly","percent":30},
+	  {"kind":"weekly_opus","percent":40}]}`
+	snap, err := decode([]byte(doc), "max", observedAt)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []time.Duration{5 * time.Hour, 7 * 24 * time.Hour, 0, 0}
+	for i, meter := range snap.Meters {
+		if got := meter.(*quota.Utilization).Window; got != want[i] {
+			t.Errorf("%s: Window = %v, want %v", meter.ID(), got, want[i])
+		}
+	}
+
+	live, err := decode([]byte(liveShapedResponse), "pro", observedAt)
+	if err != nil {
+		t.Fatalf("decode live shape: %v", err)
+	}
+	for i, length := range []time.Duration{5 * time.Hour, 7 * 24 * time.Hour} {
+		if got := live.Meters[i].(*quota.Utilization).Window; got != length {
+			t.Errorf("live %s: Window = %v, want %v", live.Meters[i].ID(), got, length)
+		}
+	}
+}
+
+func TestDecodeGivesLegacyWindowsTheirLength(t *testing.T) {
+	const legacy = `{"five_hour":{"utilization":1},"seven_day":{"utilization":2}}`
+	snap, err := decode([]byte(legacy), "max", observedAt)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for i, length := range []time.Duration{5 * time.Hour, 7 * 24 * time.Hour} {
+		if got := snap.Meters[i].(*quota.Utilization).Window; got != length {
+			t.Errorf("%s: Window = %v, want %v", snap.Meters[i].ID(), got, length)
+		}
+	}
+}
+
+func TestDecodeReportsWhetherExtraUsageHasRoom(t *testing.T) {
+	const limits = `"limits":[{"kind":"session","percent":100}]`
+	cases := map[string]struct {
+		spend string
+		want  bool
+	}{
+		"no spend block":    {``, false},
+		"disabled":          {`,"spend":{"enabled":false,"percent":0}`, false},
+		"uncapped":          {`,"spend":{"enabled":true,"limit":null,"percent":0}`, true},
+		"capped, room left": {`,"spend":{"enabled":true,"limit":{"amount_minor":5000},"percent":99.9}`, true},
+		"capped, at cap":    {`,"spend":{"enabled":true,"limit":{"amount_minor":5000},"percent":100}`, false},
+		"capped, unknown":   {`,"spend":{"enabled":true,"limit":{"amount_minor":5000},"percent":null}`, false},
+	}
+	for name, tc := range cases {
+		snap, err := decode([]byte(`{`+limits+tc.spend+`}`), "max", observedAt)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+		if snap.OverageAvailable != tc.want {
+			t.Errorf("%s: OverageAvailable = %v, want %v", name, snap.OverageAvailable, tc.want)
+		}
+	}
+
+	live, err := decode([]byte(liveShapedResponse), "pro", observedAt)
+	if err != nil {
+		t.Fatalf("decode live shape: %v", err)
+	}
+	if live.OverageAvailable {
+		t.Error("the live shape has spend disabled, yet OverageAvailable is true")
+	}
+}
+
 func TestDecodeRejectsUnrecognizedDocument(t *testing.T) {
 	for name, doc := range map[string]string{
 		"empty object":       `{}`,

@@ -57,6 +57,7 @@ func (p *Presenter) buildMenu(subs Subscriptions, status string, now time.Time) 
 
 	reading := readouts(p.ProviderRow(active), p.PreferencesRow(active))
 	reading = append(reading, readouts(meterRows(p.MeterRows(active, now))...)...)
+	reading = append(reading, readouts(p.OutlookRow(active, now))...)
 
 	navigation := make([]menuItem, 0, 3)
 	if list := p.providerList(subs, now); len(list) > 0 {
@@ -91,6 +92,7 @@ func (p *Presenter) providerList(subs Subscriptions, now time.Time) []menuItem {
 		}
 		operational := readouts(p.ProviderRow(sub), p.PreferencesRow(sub))
 		operational = append(operational, readouts(meterRows(p.MeterRows(sub, now))...)...)
+		operational = append(operational, readouts(p.OutlookRow(sub, now))...)
 		operational = append(operational, menuItem{kind: readout, row: Row{Label: p.StatusText(sub, now)}})
 		entries = append(entries, menuItem{
 			kind:     submenu,

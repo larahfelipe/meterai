@@ -83,7 +83,7 @@ func TestMeterRowsRenderMetersInProviderOrder(t *testing.T) {
 	if rows[0].Label != "Sessão (5h) · reset em 2h54" || rows[0].Detail != "23%" {
 		t.Errorf("row 0 = %+v", rows[0])
 	}
-	if rows[1].Label != "Semanal (7d) · reset em 1d01h" || rows[1].Detail != "74%" {
+	if rows[1].Label != "Semanal (7d) · reset dom 19:44" || rows[1].Detail != "74%" {
 		t.Errorf("row 1 = %+v", rows[1])
 	}
 }
@@ -93,7 +93,7 @@ func TestMeterRowsRenderInTheDefaultLanguage(t *testing.T) {
 	if rows[0].Label != "Session (5h) · resets in 2h54" || rows[0].Detail != "23%" {
 		t.Errorf("row 0 = %+v", rows[0])
 	}
-	if rows[1].Label != "Weekly (7d) · resets in 1d01h" || rows[1].Detail != "74%" {
+	if rows[1].Label != "Weekly (7d) · resets Sun 7:44 PM" || rows[1].Detail != "74%" {
 		t.Errorf("row 1 = %+v", rows[1])
 	}
 }
@@ -129,7 +129,7 @@ func TestMeterRowsStateOneResetInstantOnce(t *testing.T) {
 	rows := presenterFor(t, i18n.LangEnUS).MeterRows(sub, now)
 	for _, want := range []string{
 		"Session (5h) · resets in 2h13",
-		"Weekly (7d) · resets in 4d06h",
+		"Weekly (7d) · resets Thu 12:00 AM",
 		"Weekly Opus (7d)",
 		"Weekly Sonnet (7d)",
 	} {
@@ -380,7 +380,7 @@ func TestNoStatusLinePairsAnInstantWithASpan(t *testing.T) {
 
 func TestIconStateTracksTheActiveWindow(t *testing.T) {
 	cfg := config.Default() // warn 75, critical 90
-	percent, level, stale := NewPresenter(cfg).IconState(live())
+	percent, level, stale := NewPresenter(cfg).IconState(live(), now)
 	// The weekly window is the active one, even though it is not first.
 	if percent != 74 {
 		t.Errorf("percent = %v, want the active window's 74", percent)
@@ -397,7 +397,7 @@ func TestIconStateEscalatesOnLocalThreshold(t *testing.T) {
 	sub := live()
 	sub.State.Snapshot.Meters[1].(*quota.Utilization).Percent = 91
 
-	_, level, _ := NewPresenter(config.Default()).IconState(sub)
+	_, level, _ := NewPresenter(config.Default()).IconState(sub, now)
 	if level != quota.SeverityCritical {
 		t.Errorf("level = %v, want critical past the local threshold even though the vendor said normal", level)
 	}
@@ -409,7 +409,7 @@ func TestIconStateTracksABalancePrimary(t *testing.T) {
 		&quota.Balance{MeterID: "v:credits", Percent: 82, Level: quota.SeverityNormal},
 	}}})
 
-	percent, level, stale := NewPresenter(cfg).IconState(sub)
+	percent, level, stale := NewPresenter(cfg).IconState(sub, now)
 	if percent != 82 {
 		t.Errorf("percent = %v, want the balance meter's 82", percent)
 	}
@@ -422,7 +422,7 @@ func TestIconStateTracksABalancePrimary(t *testing.T) {
 }
 
 func TestIconStateBeforeFirstPoll(t *testing.T) {
-	percent, level, stale := NewPresenter(config.Default()).IconState(Subscription{})
+	percent, level, stale := NewPresenter(config.Default()).IconState(Subscription{}, now)
 	if percent != 0 || level != quota.SeverityNormal || !stale {
 		t.Errorf("startup icon = (%v,%v,%v), want an empty greyed gauge", percent, level, stale)
 	}
@@ -430,7 +430,7 @@ func TestIconStateBeforeFirstPoll(t *testing.T) {
 
 func TestIconStateWithAnEmptySnapshot(t *testing.T) {
 	sub := metering(poll.State{Snapshot: &quota.Snapshot{Vendor: "anthropic"}})
-	if _, _, stale := NewPresenter(config.Default()).IconState(sub); !stale {
+	if _, _, stale := NewPresenter(config.Default()).IconState(sub, now); !stale {
 		t.Error("a snapshot carrying no meters must render as stale, not as 0% healthy")
 	}
 }
@@ -438,7 +438,7 @@ func TestIconStateWithAnEmptySnapshot(t *testing.T) {
 func TestIconStateMarksStaleOnFailure(t *testing.T) {
 	sub := live()
 	sub.State.LastError = &quota.FetchError{Kind: quota.Transient, Err: errors.New("offline")}
-	if _, _, stale := NewPresenter(config.Default()).IconState(sub); !stale {
+	if _, _, stale := NewPresenter(config.Default()).IconState(sub, now); !stale {
 		t.Error("a failed poll must grey the icon")
 	}
 }

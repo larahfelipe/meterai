@@ -72,6 +72,10 @@ type Utilization struct {
 	// IsActive marks the window the vendor considers currently binding when
 	// several overlap. Primary tracks this one.
 	IsActive bool
+	// Window is the length of the rolling allowance, or zero when the vendor
+	// states none. Without it nothing can say when the window opened, so no pace
+	// is projected for it.
+	Window time.Duration
 }
 
 func (u *Utilization) ID() MeterID         { return u.MeterID }
@@ -152,6 +156,10 @@ type Snapshot struct {
 	// no behaviour keys off it.
 	Plan   string
 	Meters []Meter
+	// OverageAvailable reports that the vendor keeps serving once a plan window
+	// is full, drawing on credits or paid extra usage the account still has room
+	// in. A full window then slows nothing down, so it is not reported as a stop.
+	OverageAvailable bool
 }
 
 // Primary returns the meter that best summarizes the snapshot, or nil when

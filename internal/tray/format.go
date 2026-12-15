@@ -73,6 +73,19 @@ const (
 	// length is settled here, at the same hop that settles every other property of
 	// this text before the shell draws it.
 	maxMenuFieldRunes = 128
+	// noReading stands in for a figure the reading no longer supports, because
+	// the window reset after it was taken. Like the percent sign it is not
+	// translated.
+	noReading = "—"
+)
+
+// A reset at least a day away is stated as a weekday and time rather than a
+// countdown, which is what a reset days ahead is planned around. Only up to six
+// calendar days ahead: from the seventh on the weekday is also today's, and
+// "Thu" no longer says which Thursday.
+const (
+	minDayAndTime = 24 * time.Hour
+	maxDaysAhead  = 6
 )
 
 // PollState aliases the poller's state so the platform-specific files in this
@@ -476,13 +489,17 @@ func capitalizeFirst(text string) string {
 
 // MeterRows renders one line per meter in the last known snapshot, in the order
 // the provider reported them. It returns nil before the first successful poll.
+//
+// A window that reset after the reading was taken shows no figure and no gauge:
+// its last figure describes an allowance that no longer exists.
 func (p *Presenter) MeterRows(sub Subscription, now time.Time) []Row {
-	if sub.State.Snapshot == nil {
+	snapshot := sub.State.Snapshot
+	if snapshot == nil {
 		return nil
 	}
-	rows := make([]Row, 0, len(sub.State.Snapshot.Meters))
+	rows := make([]Row, 0, len(snapshot.Meters))
 	var stated time.Time
-	for _, meter := range sub.State.Snapshot.Meters {
+	for _, meter := range snapshot.Meters {
 		// Windows that empty together say so once. Anthropic reports every weekly
 		// window with the same reset instant, and three consecutive rows repeating
 		// one countdown bury the figures they exist to show; the rows without it read
@@ -491,11 +508,12 @@ func (p *Presenter) MeterRows(sub Subscription, now time.Time) []Row {
 		statesReset := !reset.IsZero() && !reset.Equal(stated)
 		stated = reset
 
-		rows = append(rows, Row{
-			Label:  p.meterTitle(meter, now, statesReset),
-			Detail: p.figure(meter),
-			Gauge:  p.gauge(meter),
-		})
+		lapsed := snapshot.Lapsed(meter, now)
+		row := Row{Label: p.meterTitle(meter, now, statesReset, lapsed), Detail: noReading}
+		if !lapsed {
+			row.Detail, row.Gauge = p.figure(meter), p.gauge(meter)
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -503,13 +521,24 @@ func (p *Presenter) MeterRows(sub Subscription, now time.Time) []Row {
 // meterTitle names a window and, unless the row above already did, says when it
 // resets. Both belong on the left, away from the figure: they are what the row is
 // about, read once, while the figure is what changes between polls.
-func (p *Presenter) meterTitle(meter quota.Meter, now time.Time, statesReset bool) string {
-	label := p.catalog.MeterLabel(meter.ID(), meter.Label())
+func (p *Presenter) meterTitle(meter quota.Meter, now time.Time, statesReset, lapsed bool) string {
+	label := p.meterLabel(meter)
 	if !statesReset {
 		return label
 	}
-	countdown := p.countdown(meter.ResetsAt().Sub(now))
-	return label + fieldSeparator + p.catalog.Text(i18n.MeterResetSuffix, countdown)
+	reset := meter.ResetsAt()
+	switch at, absolute := p.dayAndTime(reset, now); {
+	case lapsed:
+		return label + fieldSeparator + p.catalog.Text(i18n.MeterResetAgo, p.countdown(now.Sub(reset)))
+	case absolute:
+		return label + fieldSeparator + p.catalog.Text(i18n.MeterResetAt, at)
+	default:
+		return label + fieldSeparator + p.catalog.Text(i18n.MeterResetSuffix, p.countdown(reset.Sub(now)))
+	}
+}
+
+func (p *Presenter) meterLabel(meter quota.Meter) string {
+	return p.catalog.MeterLabel(meter.ID(), meter.Label())
 }
 
 // figure is the single reading the row exists to show, and the only field in it
@@ -579,6 +608,35 @@ func (p *Presenter) countdown(d time.Duration) string {
 	}
 }
 
+// dayAndTime renders at as a weekday and time of day in now's location, when it
+// is in the range where a weekday alone identifies it (see minDayAndTime).
+func (p *Presenter) dayAndTime(at, now time.Time) (string, bool) {
+	local, ok := nearDay(at, now)
+	if !ok {
+		return "", false
+	}
+	return p.catalog.Weekday(local.Weekday()) + fieldSeparator + p.catalog.Clock(local), true
+}
+
+// nearDay returns at in now's location when it is at least minDayAndTime away
+// and at most maxDaysAhead calendar days ahead. Days are counted on the local
+// calendar rather than in 24-hour steps, so a daylight-saving change between
+// the two cannot put the seventh day, and today's weekday, inside the range.
+func nearDay(at, now time.Time) (time.Time, bool) {
+	if at.Sub(now) < minDayAndTime {
+		return time.Time{}, false
+	}
+	local := at.In(now.Location())
+	fromYear, fromMonth, fromDay := now.Date()
+	toYear, toMonth, toDay := local.Date()
+	days := time.Date(toYear, toMonth, toDay, 0, 0, 0, 0, time.UTC).
+		Sub(time.Date(fromYear, fromMonth, fromDay, 0, 0, 0, 0, time.UTC)).Hours() / 24
+	if days > maxDaysAhead {
+		return time.Time{}, false
+	}
+	return local, true
+}
+
 // StatusText is the single line describing the health of polling itself, as
 // opposed to the quota figures.
 func (p *Presenter) StatusText(sub Subscription, now time.Time) string {
@@ -631,13 +689,24 @@ func (p *Presenter) humanizeError(err error) string {
 // A meter line is included whole or not at all. Cutting one mid-way removes the
 // figure at the end of it and leaves a line that reads exactly like a meter that
 // reported none, which is the one misreading this text must not produce.
+//
+// The outlook leads, being the one line that says what to expect next.
 func (p *Presenter) Tooltip(sub Subscription, now time.Time) string {
 	var lines []string
+	if outlook := p.OutlookRow(sub, now); outlook != (Row{}) {
+		line := outlook.Label
+		if outlook.Detail != "" {
+			line += labelDetailSeparator + outlook.Detail
+		}
+		lines = append(lines, neutralizeText(line))
+	}
 	if snapshot := sub.State.Snapshot; snapshot != nil {
-		lines = make([]string, 0, len(snapshot.Meters))
 		for _, meter := range snapshot.Meters {
-			label := p.catalog.MeterLabel(meter.ID(), meter.Label())
-			lines = append(lines, neutralizeText(label+labelDetailSeparator+p.figure(meter)))
+			figure := noReading
+			if !snapshot.Lapsed(meter, now) {
+				figure = p.figure(meter)
+			}
+			lines = append(lines, neutralizeText(p.meterLabel(meter)+labelDetailSeparator+figure))
 		}
 	}
 
@@ -744,11 +813,21 @@ func utf16Len(text string) int {
 // IconState reduces a subscription to the three inputs the icon renderer takes.
 // A state with no snapshot at all still renders an icon, empty and greyed, so
 // the app is visibly present while it is still starting up.
-func (p *Presenter) IconState(sub Subscription) (percent float64, level quota.Severity, stale bool) {
-	if sub.State.Snapshot == nil {
+//
+// A window that reset since the reading neither fills nor colours the icon: the
+// menu shows it without a figure, and the icon must not disagree with it.
+func (p *Presenter) IconState(sub Subscription, now time.Time) (percent float64, level quota.Severity, stale bool) {
+	snapshot := sub.State.Snapshot
+	if snapshot == nil {
 		return 0, quota.SeverityNormal, true
 	}
-	primary := sub.State.Snapshot.Primary()
+	current := quota.Snapshot{Meters: make([]quota.Meter, 0, len(snapshot.Meters))}
+	for _, meter := range snapshot.Meters {
+		if !snapshot.Lapsed(meter, now) {
+			current.Meters = append(current.Meters, meter)
+		}
+	}
+	primary := current.Primary()
 	if primary == nil {
 		return 0, quota.SeverityNormal, true
 	}

@@ -307,13 +307,14 @@ func (s *shell) openMenu(anchor point) {
 
 func (s *shell) show() {
 	active := s.session.subscriptions().Active()
-	s.setIcon(s.session.presenter.IconState(active))
+	now := time.Now()
+	s.setIcon(s.session.presenter.IconState(active, now))
 
 	data := s.notifyData()
 	data.flags = nifMessage | nifIcon | nifTip | nifShowTip
 	data.callbackMessage = wmTrayCallback
 	data.icon = s.icon
-	copyTip(&data.tip, s.session.presenter.Tooltip(active, time.Now()))
+	copyTip(&data.tip, s.session.presenter.Tooltip(active, now))
 
 	// Modify first: the shell can report an add as failed after a timeout yet
 	// carry it out.

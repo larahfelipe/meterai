@@ -88,6 +88,71 @@ func TestDecodeLiveShape(t *testing.T) {
 	}
 }
 
+func TestDecodeReadsTheWindowLength(t *testing.T) {
+	snap, err := decode([]byte(liveShapedResponse), "", observedAt)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []time.Duration{5 * time.Hour, 7 * 24 * time.Hour, 5 * time.Hour, 7 * 24 * time.Hour}
+	for i, length := range want {
+		if got := snap.Meters[i].(*quota.Utilization).Window; got != length {
+			t.Errorf("%s: Window = %v, want %v", snap.Meters[i].ID(), got, length)
+		}
+	}
+}
+
+// A length the endpoint does not state, or states as nonsense, leaves the window
+// without one; one large enough to overflow would otherwise come back negative.
+func TestDecodeBoundsTheWindowLength(t *testing.T) {
+	cases := map[string]struct {
+		field string
+		want  time.Duration
+	}{
+		"absent":         {``, 0},
+		"null":           {`,"limit_window_seconds":null`, 0},
+		"zero":           {`,"limit_window_seconds":0`, 0},
+		"negative":       {`,"limit_window_seconds":-18000`, 0},
+		"at the horizon": {`,"limit_window_seconds":2678400`, maxRelativeReset},
+		"past it":        {`,"limit_window_seconds":2678401`, 0},
+		"overflowing":    {`,"limit_window_seconds":9223372036854775807`, 0},
+	}
+	for name, tc := range cases {
+		doc := `{"rate_limit":{"primary_window":{"used_percent":5,"reset_at":1785022579` + tc.field + `}}}`
+		snap, err := decode([]byte(doc), "", observedAt)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+		if got := snap.Meters[0].(*quota.Utilization).Window; got != tc.want {
+			t.Errorf("%s: Window = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestDecodeReportsWhetherCreditsHaveRoom(t *testing.T) {
+	cases := map[string]struct {
+		credits string
+		want    bool
+	}{
+		"no credits block":    {``, false},
+		"has_credits false":   {`,"credits":{"balance":"$5.00","has_credits":false}`, false},
+		"unlimited":           {`,"credits":{"balance":"$0.00","has_credits":true,"unlimited":true}`, true},
+		"balance left":        {`,"credits":{"balance":"$0.01","has_credits":true}`, true},
+		"balance spent":       {`,"credits":{"balance":"$0.00","has_credits":true}`, false},
+		"balance negative":    {`,"credits":{"balance":"-$1.00","has_credits":true}`, false},
+		"balance unparseable": {`,"credits":{"balance":"€5.00","has_credits":true}`, false},
+	}
+	for name, tc := range cases {
+		doc := `{"rate_limit":{"primary_window":{"used_percent":100}}` + tc.credits + `}`
+		snap, err := decode([]byte(doc), "", observedAt)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+		if snap.OverageAvailable != tc.want {
+			t.Errorf("%s: OverageAvailable = %v, want %v", name, snap.OverageAvailable, tc.want)
+		}
+	}
+}
+
 func TestDecodeHandlesAWeeklyOnlyResponse(t *testing.T) {
 	const weeklyOnly = `{"plan_type":"plus","rate_limit":{"secondary_window":{"used_percent":40,"reset_at":1785222579}}}`
 	snap, err := decode([]byte(weeklyOnly), "", observedAt)

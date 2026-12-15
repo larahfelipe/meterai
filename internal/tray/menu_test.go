@@ -96,7 +96,7 @@ func TestFirstLevelReadsInFourGroups(t *testing.T) {
 
 	want := [][]string{
 		{AppName},
-		{"Anthropic", "Opus • High Effort", "Session (5h) · resets in 2h54", "Weekly (7d) · resets in 1d01h"},
+		{"Anthropic", "Opus • High Effort", "Session (5h) · resets in 2h54", "Weekly (7d) · resets Sun 7:44 PM"},
 		{"Updated 1m ago · next in 3m", "Refresh now"},
 		{"Providers", "Settings", "Quit"},
 	}
@@ -264,7 +264,7 @@ func TestMeterGaugeLevelAgreesWithTheIcon(t *testing.T) {
 		sub := metering(poll.State{Snapshot: &quota.Snapshot{Vendor: "anthropic", Meters: []quota.Meter{
 			&quota.Utilization{MeterID: "anthropic:session", Name: "session", Percent: percent, Level: quota.SeverityNormal},
 		}}})
-		_, iconLevel, _ := presenter.IconState(sub)
+		_, iconLevel, _ := presenter.IconState(sub, now)
 		gauge := presenter.MeterRows(sub, now)[0].Gauge
 		if gauge == nil || gauge.Level != iconLevel || gauge.Percent != percent {
 			t.Errorf("%v%%: gauge = %+v, icon level %v", percent, gauge, iconLevel)

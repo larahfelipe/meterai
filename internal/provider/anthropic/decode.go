@@ -23,7 +23,10 @@ type usageDocument struct {
 }
 
 type limitEntry struct {
-	Kind     string   `json:"kind"`
+	Kind string `json:"kind"`
+	// Group is the family a kind belongs to ("session", "weekly"). It is what
+	// says how long the window is, for a kind this release has never seen too.
+	Group    string   `json:"group"`
 	Percent  *float64 `json:"percent"`
 	Severity string   `json:"severity"`
 	ResetsAt string   `json:"resets_at"`
@@ -57,6 +60,20 @@ const (
 	spendMeterKind     = "spend"
 )
 
+// The two window lengths this endpoint reports, named by its legacy fields
+// (five_hour, seven_day) and by the groups of its limits array.
+const (
+	sessionWindow = 5 * time.Hour
+	weeklyWindow  = 7 * 24 * time.Hour
+)
+
+// windowLengths maps a limit's group to its window. A group absent here yields
+// no length, which costs that window its pace projection and nothing else.
+var windowLengths = map[string]time.Duration{
+	"session": sessionWindow,
+	"weekly":  weeklyWindow,
+}
+
 // decode is this vendor's usageapi.Decoder. The plan comes from the credential
 // file rather than from the response: this endpoint reports windows and spend,
 // and names the subscription nowhere.
@@ -74,6 +91,7 @@ func decode(raw []byte, plan string, observedAt time.Time) (*quota.Snapshot, err
 	if balance := spendBalance(doc.Spend); balance != nil {
 		snapshot.Meters = append(snapshot.Meters, balance)
 	}
+	snapshot.OverageAvailable = spendHasRoom(doc.Spend)
 
 	if len(snapshot.Meters) == 0 {
 		return nil, errors.New("usage document carried no recognizable meter; the endpoint schema likely changed")
@@ -97,6 +115,7 @@ func normalizedWindows(entries []limitEntry) []quota.Meter {
 			Reset:    parseInstant(entry.ResetsAt),
 			Level:    parseSeverity(entry.Severity),
 			IsActive: entry.IsActive,
+			Window:   windowLengths[entry.Group],
 		})
 	}
 	return meters
@@ -109,10 +128,11 @@ func legacyWindows(fiveHour, sevenDay *legacyWindow) []quota.Meter {
 	var meters []quota.Meter
 	for _, w := range []struct {
 		kind   string
+		length time.Duration
 		window *legacyWindow
 	}{
-		{legacyFiveHourKind, fiveHour},
-		{legacySevenDayKind, sevenDay},
+		{legacyFiveHourKind, sessionWindow, fiveHour},
+		{legacySevenDayKind, weeklyWindow, sevenDay},
 	} {
 		if w.window == nil || w.window.Utilization == nil {
 			continue
@@ -123,6 +143,7 @@ func legacyWindows(fiveHour, sevenDay *legacyWindow) []quota.Meter {
 			Percent: *w.window.Utilization,
 			Reset:   parseInstant(w.window.ResetsAt),
 			Level:   quota.SeverityNormal,
+			Window:  w.length,
 		})
 	}
 	return meters
@@ -148,6 +169,16 @@ func spendBalance(s *spendBlock) *quota.Balance {
 		balance.Limit = &limit
 	}
 	return balance
+}
+
+// spendHasRoom reports whether extra usage keeps the account served once a plan
+// window is full: it is enabled, and either uncapped or not yet at its cap. A
+// capped allowance that states no percentage is not assumed to have room.
+func spendHasRoom(s *spendBlock) bool {
+	if s == nil || !s.Enabled {
+		return false
+	}
+	return s.Limit == nil || (s.Percent != nil && *s.Percent < 100)
 }
 
 func amount(m money) quota.Money {

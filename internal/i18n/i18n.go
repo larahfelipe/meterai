@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/larahfelipe/meterai/internal/quota"
 )
@@ -105,6 +106,8 @@ const (
 	MenuQuit
 	RefreshRejected
 	MeterResetSuffix
+	MeterResetAt
+	MeterResetAgo
 	BalanceUsedOfLimit
 	CountdownNow
 	CountdownUnderMinute
@@ -121,6 +124,16 @@ const (
 	ErrorProtocol
 	ErrorUnrecognized
 	ErrorUnexpected
+	OutlookLimitReached
+	OutlookUntil
+	OutlookBackIn
+	OutlookOnCredits
+	OutlookAtThisPace
+	OutlookRunsOutIn
+	OutlookRunsOutNow
+	OutlookBudget
+	OutlookBudgetUntil
+	OutlookBudgetDays
 
 	// keyCount is one past the last valid Key. It bounds the name table and
 	// lets the completeness test enumerate every key without a hand-kept list.
@@ -146,6 +159,8 @@ var keyNames = [keyCount]string{
 	MenuQuit:              "MenuQuit",
 	RefreshRejected:       "RefreshRejected",
 	MeterResetSuffix:      "MeterResetSuffix",
+	MeterResetAt:          "MeterResetAt",
+	MeterResetAgo:         "MeterResetAgo",
 	BalanceUsedOfLimit:    "BalanceUsedOfLimit",
 	CountdownNow:          "CountdownNow",
 	CountdownUnderMinute:  "CountdownUnderMinute",
@@ -162,6 +177,16 @@ var keyNames = [keyCount]string{
 	ErrorProtocol:         "ErrorProtocol",
 	ErrorUnrecognized:     "ErrorUnrecognized",
 	ErrorUnexpected:       "ErrorUnexpected",
+	OutlookLimitReached:   "OutlookLimitReached",
+	OutlookUntil:          "OutlookUntil",
+	OutlookBackIn:         "OutlookBackIn",
+	OutlookOnCredits:      "OutlookOnCredits",
+	OutlookAtThisPace:     "OutlookAtThisPace",
+	OutlookRunsOutIn:      "OutlookRunsOutIn",
+	OutlookRunsOutNow:     "OutlookRunsOutNow",
+	OutlookBudget:         "OutlookBudget",
+	OutlookBudgetUntil:    "OutlookBudgetUntil",
+	OutlookBudgetDays:     "OutlookBudgetDays",
 }
 
 func (k Key) String() string {
@@ -177,6 +202,11 @@ type Catalog struct {
 	lang        Lang
 	messages    map[Key]string
 	meterLabels map[quota.MeterID]string
+	// weekdays are abbreviated day names indexed by time.Weekday, and
+	// clockLayout is a time of day in time.Format notation. Neither is a
+	// message: Go's own day names and AM/PM markers are English only.
+	weekdays    [7]string
+	clockLayout string
 }
 
 var catalogs = map[Lang]*Catalog{
@@ -221,4 +251,17 @@ func (c *Catalog) MeterLabel(id quota.MeterID, fallback string) string {
 		return label
 	}
 	return fallback
+}
+
+// Weekday names a day in this language, abbreviated as a menu caption needs.
+func (c *Catalog) Weekday(day time.Weekday) string {
+	if day < time.Sunday || day > time.Saturday {
+		return day.String()
+	}
+	return c.weekdays[day]
+}
+
+// Clock renders the time of day at t, in t's own location.
+func (c *Catalog) Clock(t time.Time) string {
+	return t.Format(c.clockLayout)
 }

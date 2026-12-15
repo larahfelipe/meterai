@@ -3,23 +3,24 @@
 A Windows notification-area and macOS menu bar monitor for AI subscription usage
 quotas.
 
-It sits in the tray or the menu bar and shows how much of each allowance has been consumed, how
-long until each window resets, and warns as a limit approaches — reading the
+It sits in the tray or the menu bar and shows how much of each allowance has been consumed, when
+each window resets and where usage is heading, and warns as a limit approaches — reading the
 credentials each vendor's official CLI already wrote, so there is nothing to log into.
 
 ```
- meterAI                                                v0.1.0
- ─────────────────────────────────────────────────────────────
- Anthropic                                          Claude Max
+ meterAI                                              v0.1.0
+ ───────────────────────────────────────────────────────────
+ Anthropic                                        Claude Max
  Opus • High Effort
- Session (5h) · resets in 2h13              47%  ▄▄▄▄▄▁▁▁▁▁
- Weekly (7d) · resets in 4d06h             100%  ▄▄▄▄▄▄▄▄▄▄
- ─────────────────────────────────────────────────────────────
+ Session (5h) · resets in 2h54               78%  ▄▄▄▄▄▄▄▄▁▁
+ Weekly (7d) · resets Thu 9:00 AM            52%  ▄▄▄▄▄▁▁▁▁▁
+ Session (5h) at this pace                  runs out in ~35m
+ ───────────────────────────────────────────────────────────
  Updated 1m ago · next in 3m
  Refresh now
- ─────────────────────────────────────────────────────────────
- Providers                                                  ▸
- Settings                                                   ▸
+ ───────────────────────────────────────────────────────────
+ Providers                                                 ▸
+ Settings                                                  ▸
  Quit
 ```
 
@@ -28,6 +29,11 @@ credentials each vendor's official CLI already wrote, so there is nothing to log
 - **Every quota window at a glance** — percentage, gauge and time to reset, with
   the tray icon coloured by severity and greyed when the figures are no longer
   being confirmed.
+- **Where usage is heading**, in one line per provider: when a window will run
+  out at the current pace, how much of a weekly allowance you can spend per day
+  until it resets, or, once a window is full, when it frees up — or that credits
+  are carrying on. A reading left behind by a window's reset shows no stale
+  figure.
 - **No login.** It reads the token each vendor's official CLI stored and never
   modifies it.
 - **Finds the credential itself**: under your home folder, or on Windows inside a
@@ -117,14 +123,15 @@ Run `meterAI.exe`. The icon appears in the notification area. On macOS, run
 outlives the terminal): the same gauge appears in the menu bar, with no Dock
 icon, and clicking it opens the same menu.
 
-- **Hover** for each quota window and its percentage. The tooltip is capped at 127
-  characters by the Windows shell, so it carries the figures and drops the
-  countdowns.
+- **Hover** for where usage is heading, then each quota window and its
+  percentage. The tooltip is capped at 127 characters by the Windows shell, so
+  it carries the figures and drops the countdowns.
 - **Click** with either button, or on Windows select the icon from the keyboard
   (`Win+B`, then `Enter`), for the menu above. It reads top to bottom as what is being
   monitored, how fresh it is, and where to go next:
   - the app and its release, then the provider being monitored, what its CLI is
-    configured to use, and one row per quota window;
+    configured to use, one row per quota window, and where usage is heading. A
+    reset more than a day away is shown as a weekday and time;
   - _Updated…_ and _Refresh now_, together because the first is the reason for
     the second. On an installation that lives inside WSL, _Refresh now_ is also
     what re-reads the account and the configured model: opening a file in a
@@ -327,6 +334,11 @@ and the message shown, and treating every remote field as optional.
   Codex is read from `~/.codex/auth.json`; if Codex is set to keep its
   credentials in the Keychain instead (`cli_auth_credentials_store`), the
   provider reports that it found none.
+- **Projections are averages.** "At this pace" assumes the rest of a window is
+  used at the average rate since it opened, so a burst early on reads as a fast
+  pace and a quiet start as a slow one. Nothing is projected in the first tenth
+  of a window, or for a window whose length the vendor does not state, and
+  nothing but a full window is stated once polling fails.
 - **Icon precision.** The gauge is 24 pixel rows tall, roughly four percentage
   points each; exact figures are in the menu and the tooltip.
 - **Dependence on each vendor's official CLI.** Without a prior login, and

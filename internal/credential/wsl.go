@@ -136,7 +136,7 @@ func wslDistroOf(path string) (distro string, remote bool) {
 // distribution's name is chosen by whoever registered it.
 func parseDistroList(listing string) []string {
 	var out []string
-	for _, line := range strings.Split(listing, "\n") {
+	for line := range strings.SplitSeq(listing, "\n") {
 		if name := strings.TrimSpace(line); isPlainName(name) {
 			out = append(out, name)
 		}

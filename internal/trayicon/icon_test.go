@@ -42,7 +42,7 @@ func decodeResource(t *testing.T, raw []byte) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, iconEdge, iconEdge))
 	i := 0
 	for y := iconEdge - 1; y >= 0; y-- {
-		for x := 0; x < iconEdge; x++ {
+		for x := range iconEdge {
 			img.SetNRGBA(x, y, color.NRGBA{B: pixels[i], G: pixels[i+1], R: pixels[i+2], A: pixels[i+3]})
 			i += 4
 		}

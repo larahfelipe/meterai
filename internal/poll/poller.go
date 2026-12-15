@@ -231,10 +231,7 @@ func backoff(err error, consecutiveFailures int, interval time.Duration) time.Du
 	// The ceiling is never below the configured cadence: a user who asked to be
 	// polled hourly must not start being polled every MaxBackoff because a poll
 	// failed, which is backoff producing the one thing it exists to prevent.
-	ceiling := MaxBackoff
-	if interval > ceiling {
-		ceiling = interval
-	}
+	ceiling := max(interval, MaxBackoff)
 	// The ceiling in the loop condition bounds the doubling, so an unbounded
 	// failure count cannot overflow the duration.
 	delay := interval

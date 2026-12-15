@@ -254,7 +254,7 @@ func TestMenuRowTitleBoundsTheLengthOfEveryField(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			title := MenuRowTitle(row)
-			for _, field := range strings.Split(title, menuRightAlign) {
+			for field := range strings.SplitSeq(title, menuRightAlign) {
 				if got := utf8.RuneCountInString(field); got > maxMenuFieldRunes+len(menuValueGap)+meterBarCells {
 					t.Errorf("MenuRowTitle(%+v) drew a %d-rune column", row, got)
 				}

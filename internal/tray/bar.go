@@ -48,7 +48,7 @@ func progressBar(percent float64) string {
 
 	var bar strings.Builder
 	bar.Grow(meterBarCells * utf8.RuneLen(barFilledCell))
-	for cell := 0; cell < meterBarCells; cell++ {
+	for cell := range meterBarCells {
 		if cell < filled {
 			bar.WriteRune(barFilledCell)
 			continue

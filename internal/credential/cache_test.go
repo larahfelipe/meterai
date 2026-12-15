@@ -306,7 +306,7 @@ func TestCacheIsConcurrencySafe(t *testing.T) {
 	const goroutines = 16
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for i := 0; i < goroutines; i++ {
+	for range goroutines {
 		go func() {
 			defer wg.Done()
 			if _, err := c.Token(context.Background()); err != nil {

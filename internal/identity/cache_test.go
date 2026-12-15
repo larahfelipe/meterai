@@ -388,7 +388,7 @@ func TestCacheAnnouncesOnlyRealChanges(t *testing.T) {
 	cache := NewCache(credentials, func() { announcements++ })
 	cache.run = func(read func()) { read() }
 
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		if _, err := cache.Preferences(); err != nil {
 			t.Fatalf("Preferences(): %v", err)
 		}
@@ -403,7 +403,7 @@ func TestCacheAnnouncesOnlyRealChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := announcements
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		cache.Preferences()
 	}
 	if got := announcements - before; got != 1 {
@@ -447,10 +447,10 @@ func TestCacheIsSafeForConcurrentUse(t *testing.T) {
 	const readers = 8
 	var wg sync.WaitGroup
 	wg.Add(readers)
-	for i := 0; i < readers; i++ {
+	for range readers {
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 50; j++ {
+			for range 50 {
 				if account, err := cache.Account(); err != nil {
 					t.Errorf("Account() = (%+v, %v)", account, err)
 					return

@@ -401,13 +401,11 @@ func TestStateIsSafeUnderConcurrentReaders(t *testing.T) {
 	h.nextCycle(t)
 
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 16 {
+		wg.Go(func() {
 			_ = p.State()
 			_ = p.Refresh()
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -459,17 +457,17 @@ func TestSetIntervalIsSafeAlongsideARunningPoller(t *testing.T) {
 	// The UI goroutine changes the cadence while the poller reads it.
 	var wg sync.WaitGroup
 	wg.Add(2)
-	for worker := 0; worker < 2; worker++ {
+	for worker := range 2 {
 		go func(worker int) {
 			defer wg.Done()
-			for i := 0; i < 200; i++ {
+			for range 200 {
 				poller.SetInterval(time.Duration(10+worker) * time.Minute)
 				_ = poller.Interval()
 				_ = poller.State()
 			}
 		}(worker)
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		h.tick <- time.Time{}
 		h.nextCycle(t)
 	}

@@ -142,7 +142,7 @@ func encodeIconResource(img *image.NRGBA) []byte {
 	// XOR mask: bottom-up rows of BGRA, straight (not premultiplied) alpha, as
 	// icons store it.
 	for y := iconEdge - 1; y >= 0; y-- {
-		for x := 0; x < iconEdge; x++ {
+		for x := range iconEdge {
 			c := img.NRGBAAt(x, y)
 			buf.Write([]byte{c.B, c.G, c.R, c.A})
 		}

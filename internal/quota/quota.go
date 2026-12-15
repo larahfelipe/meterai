@@ -114,10 +114,7 @@ type Money struct {
 const maxMoneyExponent = 6
 
 func (m Money) String() string {
-	exp := m.Exponent
-	if exp > maxMoneyExponent {
-		exp = maxMoneyExponent
-	}
+	exp := min(m.Exponent, maxMoneyExponent)
 	// The magnitude is taken as uint64 because negating math.MinInt64 has no
 	// representable result and would silently emit a corrupted amount.
 	sign := ""
@@ -127,7 +124,7 @@ func (m Money) String() string {
 		magnitude = uint64(-(m.AmountMinor + 1)) + 1
 	}
 	divisor := uint64(1)
-	for i := uint8(0); i < exp; i++ {
+	for range exp {
 		divisor *= 10
 	}
 	whole := magnitude / divisor

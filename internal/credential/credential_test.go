@@ -20,7 +20,7 @@ var testRel = RelPath{Dir: ".testvendor", File: "creds.json"}
 // package injects, standing in for a real vendor's Decoder without pulling one
 // package in from another.
 func testDocument(token string, expiresAtMillis int64) []byte {
-	return []byte(fmt.Sprintf(`{"token":%q,"expiresAtMillis":%d}`, token, expiresAtMillis))
+	return fmt.Appendf(nil, `{"token":%q,"expiresAtMillis":%d}`, token, expiresAtMillis)
 }
 
 func decodeTestDocument(raw []byte, path string) (*Credentials, error) {

@@ -59,17 +59,6 @@ func (p *Presenter) buildMenu(subs Subscriptions, status string, now time.Time) 
 	reading = append(reading, readouts(meterRows(p.MeterRows(active, now))...)...)
 	reading = append(reading, readouts(p.OutlookRow(active, now))...)
 
-	navigation := make([]menuItem, 0, 3)
-	if list := p.providerList(subs, now); len(list) > 0 {
-		navigation = append(navigation, menuItem{
-			kind: submenu, row: Row{Label: p.catalog.Text(i18n.MenuProviders)}, children: list,
-		})
-	}
-	navigation = append(navigation,
-		p.settingsMenu(),
-		menuItem{kind: command, row: Row{Label: p.catalog.Text(i18n.MenuQuit)}, action: action{kind: quitAction}},
-	)
-
 	return joinGroups(
 		readouts(p.HeaderRow()),
 		reading,
@@ -77,7 +66,22 @@ func (p *Presenter) buildMenu(subs Subscriptions, status string, now time.Time) 
 			{kind: readout, row: Row{Label: status}},
 			{kind: command, row: Row{Label: p.catalog.Text(i18n.MenuRefresh)}, action: action{kind: refreshAction}},
 		},
-		navigation,
+		p.navigation(subs, now),
+	)
+}
+
+// navigation is where to go next: the last group of the menu, and the whole of
+// the menu the panel's options button opens.
+func (p *Presenter) navigation(subs Subscriptions, now time.Time) []menuItem {
+	items := make([]menuItem, 0, 3)
+	if list := p.providerList(subs, now); len(list) > 0 {
+		items = append(items, menuItem{
+			kind: submenu, row: Row{Label: p.catalog.Text(i18n.MenuProviders)}, children: list,
+		})
+	}
+	return append(items,
+		p.settingsMenu(),
+		menuItem{kind: command, row: Row{Label: p.catalog.Text(i18n.MenuQuit)}, action: action{kind: quitAction}},
 	)
 }
 

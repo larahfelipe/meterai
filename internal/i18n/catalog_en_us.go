@@ -30,6 +30,7 @@ var enUS = &Catalog{
 		// "High" alone names nothing.
 		EffortLevel:          "%s Effort",
 		MenuQuit:             "Quit",
+		PanelOptions:         "Options",
 		RefreshRejected:      "Polled too recently — wait a moment",
 		MeterResetSuffix:     "· resets in %s",
 		MeterResetAt:         "· resets %s",

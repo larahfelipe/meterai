@@ -37,6 +37,10 @@ func (s *session) menu(subs Subscriptions, now time.Time) []menuItem {
 	return s.presenter.buildMenu(subs, status, now)
 }
 
+func (s *session) panel(subs Subscriptions, now time.Time) panel {
+	return s.presenter.buildPanel(subs, s.notice, now)
+}
+
 func (s *session) pollUpdated() {
 	s.notice = ""
 }

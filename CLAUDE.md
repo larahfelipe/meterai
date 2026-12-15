@@ -155,7 +155,7 @@ Vendor-specific knowledge stops inside `internal/provider/<vendor>/`. Never name
 
 ### 2.3 Pure code and platform glue
 
-`internal/tray/format.go`, `outlook.go`, `bar.go`, `settings.go`, `menu.go`, `session.go` and
+`internal/tray/format.go`, `outlook.go`, `bar.go`, `settings.go`, `menu.go`, `panel.go`, `session.go` and
 `internal/trayicon` are pure and fully tested on any host. `_windows.go`, `_darwin.go`/`.m` and `_other.go`/`_unix.go`
 files are glue: they
 draw what the pure side laid out, hand back the action chosen, and are not testable here. Every
@@ -284,6 +284,7 @@ immediately above, so reordering moves the countdown to a different row.
 `buildMenu` lays the whole menu out from current state each time it opens, as a `menuItem` tree the
 platform glue only draws. A row with nothing to say is absent, never blank, and `joinGroups` puts a
 separator only between two non-empty groups, so none opens or closes a menu or bounds nothing.
+On macOS it is the right click's; a plain click opens the panel (§3.15).
 
 Separators split the first level into what the app is, what it is currently reading, how fresh
 that reading is, and where to go next:
@@ -409,7 +410,9 @@ because one of them moved without being clicked.
 **Money never passes through `float64`**: `quota.Money` is minor units and `Exponent` is
 presentation only. **`Percent` is not clamped at 100** in the model — a vendor's overage figure is
 preserved; only `trayicon.Render` and `tray.progressBar` clamp, for display, and they quantize by
-the same rule so the icon and the menu can never disagree.
+the same rule so the icon and the menu can never disagree. The macOS panel's bar (`barFill`) is
+continuous rather than quantized, but agrees with both at the ends: nothing used is empty, anything
+used shows (`minBarFill`), and 100 or more is full.
 
 ### 3.12 Concurrency and time
 
@@ -478,6 +481,27 @@ calendar days ahead — on the seventh the weekday is today's again and no longe
 `nearDay` counts on the local calendar rather than in 24-hour steps, so a daylight-saving change
 cannot carry a reset onto today's weekday. Weekday names and the clock layout come from the
 catalogue (`Catalog.Weekday`, `Catalog.Clock`): Go's are English only.
+
+### 3.15 On macOS a click opens the panel, and the menu stays one click away
+
+A plain click on the menu bar item, or VoiceOver's press, toggles a popover that `buildPanel` lays
+out; a right click or a Control-click opens the menu of §3.8. On Windows every click opens the menu.
+
+The panel is every provider at once, in configured order, each card made of the rows that
+provider's own menu entry carries (§3.8) minus its account rows: the panel is what anyone glancing
+at the screen sees, so it follows the first level's rule, and a test asserts it. Its text passes
+through `MenuRowColumns`, so §3.9's neutralization and length bound hold there too. Its _Options_
+button opens `navigation`, the menu's last group, which keeps every setting and every account row
+reachable without a right click.
+
+A meter's bar takes its colour from the reading's `Severity` and is muted on a stale state, as the
+icon greys. Its pace mark is `Utilization.Elapsed` at `ObservedAt`, anchored where the outlook is
+(§3.14), and absent when the window's length is unknown. A lapsed window has no bar. The bar is not
+an accessibility element: the figure beside it is text, and the outlook says what the mark implies.
+
+The panel is rebuilt when it opens, after every poll while it is shown, and every 30 s while it is
+shown, which keeps its ages current. A rebuild identical to the one on screen (`panel.equal`) is not
+drawn: replacing the views resets keyboard and VoiceOver focus.
 
 ---
 

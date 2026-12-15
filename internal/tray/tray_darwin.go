@@ -36,6 +36,9 @@ type statusItem struct {
 	actions       []action
 	iconBits      []byte
 	updatePending atomic.Bool
+	// drawn is the panel on screen. Redrawing an identical one would only reset
+	// the keyboard and VoiceOver focus inside it.
+	drawn panel
 }
 
 // Run draws the menu bar item and blocks in the AppKit event loop until ctx is
@@ -91,13 +94,35 @@ func goUpdate() {
 }
 
 //export goMenuNeedsUpdate
-func goMenuNeedsUpdate(menu C.uintptr_t) {
+func goMenuNeedsUpdate(menu C.uintptr_t, options C.bool) {
 	s := running
 	if s == nil {
 		return
 	}
 	s.actions = s.actions[:0]
-	s.fill(menu, s.session.menu(s.session.subscriptions(), time.Now()))
+	subs, now := s.session.subscriptions(), time.Now()
+	if options {
+		s.fill(menu, s.session.presenter.navigation(subs, now))
+		return
+	}
+	s.fill(menu, s.session.menu(subs, now))
+}
+
+//export goPanelNeedsUpdate
+func goPanelNeedsUpdate() {
+	if s := running; s != nil {
+		s.drawPanel(time.Now())
+	}
+}
+
+//export goPanelRefresh
+func goPanelRefresh() {
+	s := running
+	if s == nil {
+		return
+	}
+	s.session.perform(action{kind: refreshAction})
+	s.show()
 }
 
 //export goMenuChosen
@@ -156,6 +181,59 @@ func (s *statusItem) show() {
 	s.setIcon(s.session.presenter.IconState(active, now))
 	tip := s.session.presenter.Tooltip(active, now)
 	C.mtSetTooltip(cText(tip), C.long(len(tip)))
+	if C.mtPanelShown() {
+		s.drawPanel(now)
+	}
+}
+
+func (s *statusItem) drawPanel(now time.Time) {
+	built := s.session.panel(s.session.subscriptions(), now)
+	if built.equal(s.drawn) {
+		return
+	}
+	s.drawn = built
+	C.mtPanelBegin()
+	for _, line := range built.lines {
+		label, value := MenuRowColumns(line.row)
+		bar := line.bar
+		if bar == nil {
+			bar = &panelBar{pace: -1}
+		}
+		C.mtPanelAddLine(nativePanelKind(line.kind),
+			cText(label), C.long(len(label)), cText(value), C.long(len(value)),
+			C.bool(line.bar != nil), C.double(bar.fill), C.double(bar.pace), nativeTone(bar.tone))
+	}
+	C.mtPanelEnd(cText(built.refresh), C.long(len(built.refresh)), cText(built.options), C.long(len(built.options)))
+}
+
+func nativePanelKind(kind panelKind) C.int {
+	switch kind {
+	case panelHeader:
+		return C.mtPanelHeader
+	case panelTitle:
+		return C.mtPanelTitle
+	case panelMeter:
+		return C.mtPanelMeter
+	case panelOutlook:
+		return C.mtPanelOutlook
+	case panelDivider:
+		return C.mtPanelDivider
+	default:
+		return C.mtPanelCaption
+	}
+}
+
+func nativeTone(t tone) C.int {
+	switch t {
+	case toneWarning:
+		return C.mtToneWarning
+	case toneCritical:
+		return C.mtToneCritical
+	case toneMuted:
+		return C.mtToneMuted
+	default:
+		return C.mtToneNormal
+	}
 }
 
 // setIcon keeps the previous icon on screen when a new one cannot be drawn.

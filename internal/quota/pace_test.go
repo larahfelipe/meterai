@@ -112,3 +112,33 @@ func TestRunsOutAtIsAnchoredToTheReading(t *testing.T) {
 		t.Errorf("RunsOutAt = %v, want between the reading %v and the reset %v", first, observed, u.Reset)
 	}
 }
+
+func TestElapsedPlacesTheReadingWithinItsWindow(t *testing.T) {
+	cases := []struct {
+		name  string
+		left  time.Duration
+		share float64
+		ok    bool
+	}{
+		{"just opened", session, 0, true},
+		{"halfway", session / 2, 0.5, true},
+		{"at the reset", 0, 1, true},
+		{"reset before the reading", -time.Minute, 0, false},
+		{"reset beyond the window", session + time.Minute, 0, false},
+	}
+	for _, tc := range cases {
+		u := &Utilization{Percent: 40, Reset: observed.Add(tc.left), Window: session}
+		share, ok := u.Elapsed(observed)
+		if ok != tc.ok || share != tc.share {
+			t.Errorf("%s: Elapsed = %v, %v; want %v, %v", tc.name, share, ok, tc.share, tc.ok)
+		}
+	}
+	for name, u := range map[string]*Utilization{
+		"no window": {Percent: 40, Reset: observed.Add(time.Hour)},
+		"no reset":  {Percent: 40, Window: session},
+	} {
+		if _, ok := u.Elapsed(observed); ok {
+			t.Errorf("%s: Elapsed reported a share", name)
+		}
+	}
+}

@@ -46,3 +46,17 @@ func (u *Utilization) RunsOutAt(observedAt time.Time) (at time.Time, ok bool) {
 	}
 	return observedAt.Add(time.Duration(toFull)), true
 }
+
+// Elapsed is the share of the window gone at t, from 0 to 1: where the reading
+// would stand had the allowance been used evenly. It is unknown without the
+// window's length, or when the reset does not fall within one window of t.
+func (u *Utilization) Elapsed(t time.Time) (share float64, ok bool) {
+	if u.Window <= 0 || u.Reset.IsZero() {
+		return 0, false
+	}
+	left := u.Reset.Sub(t)
+	if left < 0 || left > u.Window {
+		return 0, false
+	}
+	return 1 - float64(left)/float64(u.Window), true
+}

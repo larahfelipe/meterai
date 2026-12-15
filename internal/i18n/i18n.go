@@ -104,6 +104,7 @@ const (
 	AccountOrganization
 	EffortLevel
 	MenuQuit
+	PanelOptions
 	RefreshRejected
 	MeterResetSuffix
 	MeterResetAt
@@ -157,6 +158,7 @@ var keyNames = [keyCount]string{
 	AccountOrganization:   "AccountOrganization",
 	EffortLevel:           "EffortLevel",
 	MenuQuit:              "MenuQuit",
+	PanelOptions:          "PanelOptions",
 	RefreshRejected:       "RefreshRejected",
 	MeterResetSuffix:      "MeterResetSuffix",
 	MeterResetAt:          "MeterResetAt",

@@ -28,7 +28,8 @@ credentials each vendor's official CLI already wrote, so there is nothing to log
 
 - **Every quota window at a glance** — percentage, gauge and time to reset, with
   the tray icon coloured by severity and greyed when the figures are no longer
-  being confirmed.
+  being confirmed. On macOS one click opens a panel with every provider at once,
+  each window drawn as a bar with a mark where an even pace would stand.
 - **Where usage is heading**, in one line per provider: when a window will run
   out at the current pace, how much of a weekly allowance you can spend per day
   until it resets, or, once a window is full, when it frees up — or that credits
@@ -121,13 +122,22 @@ is not quarantined, so Gatekeeper does not block it.
 Run `meterAI.exe`. The icon appears in the notification area. On macOS, run
 `dist/meterAI` (for example `nohup dist/meterAI >/dev/null 2>&1 &`, so it
 outlives the terminal): the same gauge appears in the menu bar, with no Dock
-icon, and clicking it opens the same menu.
+icon. Clicking it opens a panel with every provider at once; a right click or a
+Control-click opens the same menu as on Windows.
 
 - **Hover** for where usage is heading, then each quota window and its
   percentage. The tooltip is capped at 127 characters by the Windows shell, so
   it carries the figures and drops the countdowns.
-- **Click** with either button, or on Windows select the icon from the keyboard
-  (`Win+B`, then `Enter`), for the menu above. It reads top to bottom as what is being
+- **On macOS, click** for the panel: one card per provider with its plan,
+  configured model, a bar per quota window and where usage is heading. A bar is
+  coloured by the usage alerts below, greyed while the figures are no longer
+  being confirmed, and marked where an even pace through the window would
+  stand: a fill past the mark is ahead of pace. _Refresh now_ and _Options_
+  (_Providers_, _Settings_, _Quit_) sit at its foot. The panel shows no account
+  details; those stay under _Providers_.
+- **Click** with either button on Windows, or select the icon from the keyboard
+  (`Win+B`, then `Enter`), for the menu above; on macOS, right-click or
+  Control-click. It reads top to bottom as what is being
   monitored, how fresh it is, and where to go next:
   - the app and its release, then the provider being monitored, what its CLI is
     configured to use, one row per quota window, and where usage is heading. A

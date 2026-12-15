@@ -21,6 +21,7 @@ var ptBR = &Catalog{
 		AccountOrganization:   "Organização",
 		EffortLevel:           "Esforço %s",
 		MenuQuit:              "Sair",
+		PanelOptions:          "Opções",
 		RefreshRejected:       "Consulta recente demais — aguarde um instante",
 		MeterResetSuffix:      "· reset em %s",
 		MeterResetAt:          "· reset %s",

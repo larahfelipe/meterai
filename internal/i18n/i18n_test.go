@@ -166,11 +166,11 @@ func TestNoCatalogueTextIsReinterpretedByTheShell(t *testing.T) {
 	}
 }
 
-// shellInterpretedRune reports the first character a Windows menu would act on
-// rather than draw, or utf8.RuneError when there is none.
+// shellInterpretedRune reports the first character a menu would act on rather
+// than draw, or utf8.RuneError when there is none.
 func shellInterpretedRune(text string) rune {
 	for _, r := range text {
-		if r == '&' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if r == '&' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return r
 		}
 	}

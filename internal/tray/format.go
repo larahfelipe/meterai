@@ -310,13 +310,13 @@ func boundMenuField(field string, escapeMnemonics bool) string {
 	return safe.String()
 }
 
-// neutralizeText replaces control characters, which break lines or open a
-// column, and drops format characters, which draw nothing and can reorder what
-// follows them.
+// neutralizeText replaces control characters and the line and paragraph
+// separators, which break lines or open a column, and drops format characters,
+// which draw nothing and can reorder what follows them.
 func neutralizeText(text string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case unicode.IsControl(r):
+		case unicode.IsControl(r), unicode.In(r, unicode.Zl, unicode.Zp):
 			return ' '
 		case unicode.Is(unicode.Cf, r):
 			return -1

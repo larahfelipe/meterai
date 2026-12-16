@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/larahfelipe/meterai/internal/quota"
@@ -68,6 +69,13 @@ func (h *harness) now() time.Time {
 
 func newHarness(t *testing.T, provider quota.Provider, interval time.Duration) (*Poller, *harness, context.CancelFunc) {
 	t.Helper()
+	p, h := newIdleHarness(provider, interval)
+	return p, h, h.run(t, p)
+}
+
+// newIdleHarness builds a poller on the harness without starting it, for a test
+// that has to act before the first poll.
+func newIdleHarness(provider quota.Provider, interval time.Duration) (*Poller, *harness) {
 	h := &harness{
 		delays: make(chan time.Duration, 32),
 		tick:   make(chan time.Time),
@@ -82,7 +90,11 @@ func newHarness(t *testing.T, provider quota.Provider, interval time.Duration) (
 		return h.tick
 	}
 	p.ticker = func(time.Duration) (<-chan time.Time, func()) { return h.wake, func() {} }
+	return p, h
+}
 
+func (h *harness) run(t *testing.T, p *Poller) context.CancelFunc {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -100,7 +112,7 @@ func newHarness(t *testing.T, provider quota.Provider, interval time.Duration) (
 		}
 		<-done
 	})
-	return p, h, cancel
+	return cancel
 }
 
 // nextCycle waits for one completed poll and returns the published state plus
@@ -386,6 +398,90 @@ func TestRefreshBurstCollapsesToOnePoll(t *testing.T) {
 	if got := provider.calls(); got != 2 {
 		t.Errorf("provider calls = %d, want 2 (burst did not coalesce)", got)
 	}
+}
+
+// gatedProvider holds each fetch until the test releases it, so the test can
+// act while a poll is in flight.
+type gatedProvider struct {
+	release chan struct{}
+	mu      sync.Mutex
+	callNum int
+}
+
+func (g *gatedProvider) Vendor() string { return "test" }
+
+func (g *gatedProvider) Fetch(ctx context.Context) (*quota.Snapshot, error) {
+	g.mu.Lock()
+	g.callNum++
+	g.mu.Unlock()
+	select {
+	case <-g.release:
+		return okSnapshot(7), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (g *gatedProvider) calls() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.callNum
+}
+
+// A click while a poll is in flight is answered by that poll. Queued instead, it
+// would start a second fetch the moment the first returned, and at startup, before
+// any floor exists, any click at all would.
+func TestRefreshDuringAPollIsAnsweredByIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &gatedProvider{release: make(chan struct{})}
+		p, h, _ := newHarness(t, provider, DefaultInterval)
+		synctest.Wait()
+
+		if !p.Refresh() {
+			t.Fatal("a refresh during the first poll must be accepted")
+		}
+		provider.release <- struct{}{}
+		if _, delay := h.nextCycle(t); delay != DefaultInterval {
+			t.Errorf("delay = %v, want the configured cadence", delay)
+		}
+		synctest.Wait()
+		if got := provider.calls(); got != 1 {
+			t.Errorf("provider calls = %d, want 1: the poll in flight answers the click", got)
+		}
+		if p.Refresh() {
+			t.Error("a refresh right after the poll that answered the last one must be rejected")
+		}
+	})
+}
+
+// A click accepted before a poll begins is answered by that poll: when a click
+// and the timer arrive together, wait takes only one of them, and the other
+// must not start a second fetch.
+func TestPollAnswersARefreshAcceptedBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider := &scriptedProvider{script: []result{{snapshot: okSnapshot(7)}}}
+		p, h := newIdleHarness(provider, DefaultInterval)
+		if !p.Refresh() {
+			t.Fatal("a refresh before any poll must be accepted")
+		}
+		h.run(t, p)
+
+		h.nextCycle(t)
+		synctest.Wait()
+		if got := provider.calls(); got != 1 {
+			t.Errorf("provider calls = %d, want 1: the poll answers the click accepted before it", got)
+		}
+
+		h.advance(2 * ManualRefreshFloor)
+		if !p.Refresh() {
+			t.Fatal("a refresh past the floor must be accepted")
+		}
+		h.nextCycle(t)
+		synctest.Wait()
+		if got := provider.calls(); got != 2 {
+			t.Errorf("provider calls = %d, want 2", got)
+		}
+	})
 }
 
 func TestNewRaisesTooFastInterval(t *testing.T) {

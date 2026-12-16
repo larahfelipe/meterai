@@ -66,7 +66,8 @@ func (s State) IsStale() bool { return s.LastError != nil && s.Snapshot != nil }
 // Poller polls one provider. Exactly one goroutine may call Run; State,
 // Refresh and SetInterval are safe to call concurrently from any goroutine.
 //
-// INV: mu guards state, lastPollAt, announcedAt and interval.
+// INV: mu guards state, lastPollAt, announcedAt, interval and polling. Refresh
+// sends on refresh and pollOnce drains it under mu, so the two cannot interleave.
 type Poller struct {
 	provider quota.Provider
 
@@ -85,6 +86,9 @@ type Poller struct {
 	// announcedAt is the wall-clock instant state was last handed to onUpdate.
 	announcedAt time.Time
 	interval    time.Duration
+	// polling is set while a fetch is in flight, so a click then is answered by
+	// that fetch instead of queueing another behind it.
+	polling bool
 
 	// refresh has capacity 1 so a burst of manual requests coalesces into one
 	// poll instead of queueing.
@@ -158,13 +162,14 @@ func (p *Poller) State() State {
 
 // Refresh requests an immediate poll. It reports false when rejected, so the UI
 // can say so: the previous poll is inside ManualRefreshFloor, or the vendor
-// rate-limited it and the wait it asked for has not elapsed.
+// rate-limited it and the wait it asked for has not elapsed. A poll already in
+// flight answers an accepted request rather than being followed by another.
 func (p *Poller) Refresh() bool {
 	now := p.now()
 
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if (!p.lastPollAt.IsZero() && now.Sub(p.lastPollAt) < ManualRefreshFloor) || p.rateLimitedAt(now) {
-		p.mu.Unlock()
 		return false
 	}
 	// Charge the floor at acceptance rather than at completion: a queued but
@@ -172,11 +177,11 @@ func (p *Poller) Refresh() bool {
 	// clicks cannot slip several requests through the window before the first
 	// one lands.
 	p.lastPollAt = now
-	p.mu.Unlock()
-
-	select {
-	case p.refresh <- struct{}{}:
-	default:
+	if !p.polling {
+		select {
+		case p.refresh <- struct{}{}:
+		default:
+		}
 	}
 	return true
 }
@@ -256,11 +261,23 @@ func (p *Poller) overdue() bool {
 // pollOnce performs one poll, publishes the resulting state, and returns the
 // delay before the next automatic poll.
 func (p *Poller) pollOnce(ctx context.Context) time.Duration {
+	p.mu.Lock()
+	p.polling = true
+	// A refresh accepted before this poll began is answered by it. Left queued,
+	// it would start a second fetch the moment this one returned: when the timer
+	// and a click arrive together, wait takes only one of them.
+	select {
+	case <-p.refresh:
+	default:
+	}
+	p.mu.Unlock()
+
 	snapshot, err := p.provider.Fetch(ctx)
 	now := p.now()
 	wall := now.Round(0)
 
 	p.mu.Lock()
+	p.polling = false
 	p.lastPollAt = now
 	if err == nil {
 		p.state.Snapshot = snapshot

@@ -222,6 +222,12 @@ func TestMenuRowTitleNeutralizesWhatTheShellWouldInterpret(t *testing.T) {
 			Row{Label: "first\r\nsecond"},
 			"first  second",
 		},
+		// Neither is a control character, yet AppKit breaks a line at both, which
+		// turns one row into two.
+		"line and paragraph separators become spaces": {
+			Row{Label: "first\u2028second", Detail: "third\u2029fourth"},
+			"first second\tthird fourth",
+		},
 		// A right-to-left override draws nothing and reverses everything after it,
 		// which is enough to make a row read as another account entirely.
 		"format characters are dropped": {

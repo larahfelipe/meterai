@@ -245,7 +245,10 @@ It is the single input to the retry policy (`poll.backoff`) and to the user-faci
 
 **Backoff may never poll sooner than the configured cadence.** A ceiling below the interval turns
 backoff into the one thing it exists to prevent. A manual refresh is held to `ManualRefreshFloor`
-and, after a `RateLimited` poll, to the `NextPollAt` the vendor's `Retry-After` set.
+and, after a `RateLimited` poll, to the `NextPollAt` the vendor's `Retry-After` set. One accepted
+while a poll is in flight, or before one begins, is answered by that poll rather than queued behind
+it: otherwise a click during the first poll, before any floor exists, costs the vendor a second
+request the moment the first returns.
 
 `credential.FailureKind` is a parallel taxonomy: `Absent`/`Unreadable` mean "try the next candidate"
 (`credential.IsAbsent`), the rest mean "stop and tell the user".
@@ -380,8 +383,9 @@ Both functions share `menuColumns`; only the Win32 caption doubles `&`.
 
 `MenuRowTitle` is also the last hop before the shell for text this app only reads — an account name,
 an organization, a vendor's own meter label. `&` is consumed as a mnemonic marker, a control
-character opens a spurious column break, a `Cf` override reverses the row. Every field is
-neutralized there, and an i18n test asserts no catalogue string needs it.
+character opens a spurious column break, a line or paragraph separator splits the row in two on
+macOS, a `Cf` override reverses the row. Every field is neutralized there, and an i18n test asserts
+no catalogue string needs it.
 
 Length is settled at that same hop, by `maxMenuFieldRunes`. A display name and an organization are
 the vendor's own profile response by way of the CLI's state document, and a utilization percentage is

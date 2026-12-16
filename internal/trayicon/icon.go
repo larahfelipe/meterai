@@ -31,8 +31,8 @@ const (
 	designEdge = 16
 )
 
-// Palette entries follow the severity the vendor reported rather than local
-// thresholds, so the icon never contradicts the vendor's own warning state.
+// The colour follows the severity the caller passes in, which never ranks below
+// the vendor's own, so the icon cannot contradict the vendor's warning state.
 var (
 	colorNormal      = color.NRGBA{R: 0x3F, G: 0xB9, B: 0x50, A: 0xFF}
 	colorWarning     = color.NRGBA{R: 0xD2, G: 0x99, B: 0x22, A: 0xFF}
